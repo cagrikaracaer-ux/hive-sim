@@ -1,0 +1,393 @@
+/* =====================================================================
+   HIVE MERKEZ BİLGİSAYARI — merkez/merkez.js
+   Bütün bağlı araçların ortak beyni. Araçlardan sürekli telemetri
+   alır (GPS konumu, hız, şerit, niyet, gördükleri) ve onlara konum
+   ve komut gönderir:
+     • Yol eşleştirme: gürültülü GPS'i haritada şeride oturtur ve araca
+       "kavşağa şu kadar kaldı" bilgisini yollar (araç haritayı bilmez)
+     • Canlı rota: gözlenen hızlarla en hızlı yol + yük dengeleme
+     • Görüş ötesi: virajın/menzilin arkasındaki kuyruğu ve kavşakta
+       binaların arkasından gelen aracı haber verir
+     • Tehlike yayını: bir aracın gördüğü kaza/engel/kapalı yol herkese
+     • Kavşak rezervasyonu (ışıksız mod) ya da yeşil dalga hız tavsiyesi
+     • Tır konvoyu: tırlara daha kısa takip mesafesi
+   Aynı sınıf 'nav' modunda sıradan navigasyon servisi gibi çalışır:
+   sadece sabit rota verir, trafik/tehlike bilgisi ve koordinasyon yok.
+   ===================================================================== */
+(function (g) {
+  'use strict';
+  const HS = g.HS, M = HS.M;
+
+  class Merkez {
+    constructor(o) {
+      this.mod = o.mod;                       // 'hive' | 'nav'
+      this.ad = o.mod === 'hive' ? 'merkez' : 'nav';
+      this.ayar = o.ayar;
+      this.ag = new HS.YolAgi(o.harita, o.ayar.isik);   // merkezin kendi harita kopyası
+      this.rezervasyon = !!o.rezervasyon;
+      this.isiklarAcik = o.isiklarAcik !== false;
+      this.rota = new HS.RotaPlanlayici(this.ag);
+      this.ky = new HS.KavsakYonetimi({ tampon: 0.8 });
+      this.araclar = new Map();
+      this.gozlenen = new Map();
+      this.tehlikeler = new Map();
+      this.kapaliYollar = new Map();          // yol id → öğrenme zamanı
+      this.kolHiz = new Map();
+      this.atanan = new Map();                // kol → bu kolu rotasında taşıyan araç sayısı
+      this.giden = [];
+      this.sonKonum = -1; this.sonBakim = 0; this.sonRotaSirasi = 0;
+      this.ist = { telemetri: 0, rotaHesap: 0, yenidenRota: 0, tehlikeBildirim: 0, kapaliOgrenilen: 0, eslesmeDogru: 0, eslesmeToplam: 0, islemMs: 0, konumMesaji: 0 };
+      this.varisIzgara = this.ag.varisNoktalari;
+    }
+
+    _gonder(kime, mesaj, bayt) { this.giden.push({ kime, mesaj, bayt }); }
+    disari() { const g0 = this.giden; this.giden = []; return g0; }
+
+    /* ---------------- Telemetri ---------------- */
+    al(m, t) {
+      if (m.tip !== 'tel') return;
+      this.ist.telemetri++;
+      let k = this.araclar.get(m.id);
+      if (!k) {
+        k = { id: m.id, eslesme: null, rota: null, rotaT: -99, hedefDugum: this._hedefBul(m.hedef), tip: m.aracTip, uzunluk: m.uzunluk, sonRotaMesaji: -99 };
+        this.araclar.set(m.id, k);
+      }
+      k.tel = m; k.sonT = t;
+      const onceki = k.eslesme;
+      k.eslesme = this._eslestir(m, onceki);
+      if (onceki && k.eslesme && onceki.serit !== k.eslesme.serit && onceki.serit.tip === 'baglanti') this.ky.birak(m.id);
+      // Canlı hız gözlemi (hive)
+      if (this.mod === 'hive' && k.eslesme && k.eslesme.serit.tip === 'yol') {
+        const kol = k.eslesme.serit.kol;
+        const eski = this.kolHiz.has(kol) ? this.kolHiz.get(kol) : kol.hiz;
+        this.kolHiz.set(kol, eski * 0.92 + m.hiz * 0.08);
+      }
+      for (const o of m.olaylar || []) this._olay(k, o, t);
+      if (this.mod === 'hive') {
+        if (m.engeller) for (const e of m.engeller) this._tehlikeOgren(e, t, k);
+        if (m.nesneler) for (const n of m.nesneler) this._gozlem(n, t);
+        if (m.talep && this.rezervasyon) this._rezervasyon(k, m, t);
+      }
+      if (m.rotaIste) { k.rotaT = -99; }
+    }
+
+    _hedefBul(h) {
+      let en = null, enM = Infinity;
+      for (const d of this.ag.varisNoktalari) { const m = Math.hypot(d.x - h.x, d.y - h.y); if (m < enM) { enM = m; en = d; } }
+      return en;
+    }
+
+    // Gürültülü GPS + yön + şerit numarası → haritadaki şerit ve konum
+    _eslestir(m, onceki) {
+      const adaylar = this.ag.izgara.sorgu(m.x, m.y, 14);
+      let en = null, enMal = Infinity;
+      const goruldu = new Set();
+      const p = {};
+      for (const L of adaylar) {
+        if (goruldu.has(L)) continue; goruldu.add(L);
+        const iz = L.cizgi.izdusum(m.x, m.y);
+        if (iz.mesafe > 13) continue;
+        L.cizgi.konum(iz.s, p);
+        const af = Math.abs(M.aciFark(p.aci, m.aci));
+        if (af > 0.9) continue;
+        let mal = iz.mesafe * 0.6 + af * 6;
+        if (L.tip === 'yol') {
+          if (m.baglantida) mal += 6;
+          if (L.sira !== m.sira) mal += 3.5 * Math.abs(L.sira - m.sira);
+          if (L.adet !== m.adet) mal += 3;
+        } else {
+          if (!m.baglantida) mal += 6;
+          if (m.niyet) mal += 4 * Math.abs(M.aciFark(L.cikis.cizgi.basAci(), m.niyet.aci));
+        }
+        if (onceki) {
+          if (L === onceki.serit) mal -= 2.5;
+          else if (onceki.serit.cikislar.includes(L) || L.sol === onceki.serit || L.sag === onceki.serit) mal -= 1.5;
+        }
+        if (mal < enMal) { enMal = mal; en = { serit: L, s: M.sinirla(iz.s, 0, L.uzunluk), t: m.t }; }
+      }
+      return en || onceki;
+    }
+
+    _simdikiS(k, t) {
+      const e = k.eslesme; if (!e) return 0;
+      return Math.min(e.serit.uzunluk, e.s + k.tel.hiz * Math.max(0, t - k.tel.t));
+    }
+
+    _olay(k, o, t) {
+      if (o.tip === 'sapma') { k.rotaT = -99; }
+      else if (o.tip === 'rezIptal') { this.ky.birak(k.id, true); }
+      else if (o.tip === 'kapali' && this.mod === 'hive' && k.eslesme && k.eslesme.serit.tip === 'yol') {
+        let en = null, enF = 0.4;
+        for (const c of k.eslesme.serit.cikislar) { const f = Math.abs(M.aciFark(c.cikis.cizgi.basAci(), o.aci)); if (f < enF) { enF = f; en = c; } }
+        if (en && !this.kapaliYollar.has(en.cikis.yol.id)) {
+          this.kapaliYollar.set(en.cikis.yol.id, t);
+          this.ist.kapaliOgrenilen++;
+          this._herkesiYenidenRotala();
+        } else if (en) this.kapaliYollar.set(en.cikis.yol.id, t);
+      }
+    }
+
+    _tehlikeOgren(e, t, k) {
+      const b = this.ag.enYakinSerit(e.x, e.y, true, 10);
+      if (!b) return;
+      let serit = b.serit;
+      // aynı kolda bildirilen şerit numarasını tercih et
+      const es = serit.kol.seritler.find(s => s.sira === e.sira);
+      if (es) serit = es;
+      const anahtar = e.id;
+      const yeni = !this.tehlikeler.has(anahtar);
+      this.tehlikeler.set(anahtar, { serit, s: serit.cizgi.izdusum(e.x, e.y).s, tip: e.tip, t, x: e.x, y: e.y });
+      if (yeni) { this.ist.tehlikeBildirim++; this._herkesiYenidenRotala(); }
+    }
+
+    _gozlem(n, t) {
+      if (this.araclar.has(n.id) && t - this.araclar.get(n.id).sonT < 1.0) return;  // zaten bağlı
+      const b = this.ag.enYakinSerit(n.x, n.y, false, 8);
+      if (!b) return;
+      this.gozlenen.set(n.id, { id: n.id, serit: b.serit, s: b.s, hiz: n.hiz, t, uzunluk: n.uzunluk, tip: n.tip, kaza: n.kaza });
+    }
+
+    _herkesiYenidenRotala() { for (const k of this.araclar.values()) k.rotaT = Math.min(k.rotaT, -50); }
+
+    /* ---------------- Rota ---------------- */
+    _kolMaliyet(kol, kendi) {
+      if (this.mod === 'nav') return kol.uzunluk / kol.hiz;
+      if (this.kapaliYollar.has(kol.yol.id)) return 1e6;
+      let v = this.kolHiz.has(kol) ? this.kolHiz.get(kol) : kol.hiz;
+      v = M.sinirla(v, 1.2, kol.hiz);
+      let c = kol.uzunluk / v;
+      // tehlikeler: tüm şeritler kapalıysa geçilmez, değilse ceza
+      let kapali = 0;
+      for (const h of this.tehlikeler.values()) if (h.serit.kol === kol) kapali++;
+      if (kapali) c += kapali >= kol.seritler.length ? 1e5 : 25 * kapali;
+      c += 0.35 * ((this.atanan.get(kol) || 0) - (kendi ? 1 : 0));   // yük dengeleme
+      return c;
+    }
+
+    _rotaHesapla(k, t) {
+      const e = k.eslesme; if (!e || !k.hedefDugum) return;
+      const L = e.serit;
+      const basKol = L.tip === 'yol' ? L.kol : L.cikis.kol;
+      const tir = k.tip === 'tir';
+      const izin = (kol) => !(tir && kol.yol.tirYasak) && !(this.mod === 'hive' && this.kapaliYollar.has(kol.yol.id) && kol !== basKol);
+      const kendi = new Set(k.rota ? k.rota.kollar : []);
+      const r = this.rota.bul(basKol, k.hedefDugum, (kol) => this._kolMaliyet(kol, kendi.has(kol)), izin);
+      this.ist.rotaHesap++;
+      if (k.rota) for (const kol of k.rota.kollar) this.atanan.set(kol, (this.atanan.get(kol) || 1) - 1);
+      if (r) {
+        if (k.rota && k.rota.kollar.join && r.kollar.map(x => x.id).join() !== k.rota.kollar.map(x => x.id).join()) this.ist.yenidenRota++;
+        for (const kol of r.kollar) this.atanan.set(kol, (this.atanan.get(kol) || 0) + 1);
+      }
+      k.rota = r; k.rotaT = t;
+    }
+
+    _manevralar(k, t) {
+      const e = k.eslesme; if (!e || !k.rota) return [];
+      const L = e.serit;
+      const kol0 = L.tip === 'yol' ? L.kol : L.cikis.kol;
+      const i0 = k.rota.kollar.indexOf(kol0);
+      if (i0 < 0) return null;   // rotadan çıkmış
+      const s = this._simdikiS(k, t);
+      let mesafe = L.tip === 'yol' ? L.uzunluk - s : (L.uzunluk - s) + L.cikis.uzunluk;
+      const liste = [];
+      for (let i = i0; i < k.rota.kollar.length - 1 && liste.length < 4; i++) {
+        const a = k.rota.kollar[i], b = k.rota.kollar[i + 1];
+        const gecis = a.sonrakiler.find(x => x.kol === b);
+        if (!gecis) break;
+        const seritler = a.seritler.filter(l => l.cikislar.some(c => c.cikis.kol === b)).map(l => l.sira);
+        liste.push({ mesafe, donus: gecis.donus, aci: gecis.aci, seritler });
+        const c = a.seritler[0].cikislar.find(c => c.cikis.kol === b);
+        mesafe += (c ? c.uzunluk : 20) + b.uzunluk;
+      }
+      return liste;
+    }
+
+    /* ---------------- Rezervasyon ---------------- */
+    _rezervasyon(k, m, t) {
+      const e = k.eslesme; if (!e || e.serit.tip !== 'yol') return;
+      const L = e.serit;
+      if (L.son.tip === 'giris') return;
+      let c = null, enF = 0.35;
+      for (const x of L.cikislar) { const f = Math.abs(M.aciFark(x.cikis.cizgi.basAci(), m.talep.aci)); if (f < enF) { enF = f; c = x; } }
+      if (!c) { this._gonder(k.id, { tip: 'rezYok', t }, 24); return; }
+      const sp = HS.AracTipleri[k.tip];
+      const vDonus = Math.sqrt(sp.yanalIvme * Math.min(c.R, 400));
+      // Çıkış şeridinin başı dolu ve akmıyorsa izni ertele (kavşak içinde beklemesin)
+      let enErken = 0;
+      const dol = this._doluluk && this._doluluk.get(c.cikis);
+      if (dol && dol.length) { const o = dol[0]; if (o.s - o.uzunluk < k.uzunluk + 6 && o.hiz < 3) enErken = t + 2.5; }
+      const r = this.ky.ver(k.id, c, m.talep.mesafe, m.hiz, t, k.uzunluk, sp.azamiIvme, vDonus, k.tip === 'tir', enErken);
+      this._gonder(k.id, { tip: 'rez', t, tGiris: r.tGiris, vGiris: r.vGiris, aci: c.cikis.cizgi.basAci(), mesafe: m.talep.mesafe }, 40);
+    }
+
+    /* ---------------- Her fizik adımında ---------------- */
+    adim(t, dunya) {
+      const bas = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      // Rota bakımı: eskiyen rotalar sırayla yenilenir
+      const yenile = this.mod === 'hive' ? this.ayar.rotaYenilemeSn : 1e9;
+      let butce = 6;
+      for (const k of this.araclar.values()) {
+        if (!k.eslesme) continue;
+        const sapti = k.rota && this._manevralar(k, t) === null;
+        if (!k.rota || sapti || t - k.rotaT > yenile) {
+          if (butce-- <= 0) break;
+          this._rotaHesapla(k, t);
+          k.sonRotaMesaji = -99;
+        }
+        if (t - k.sonRotaMesaji >= 1.0 && k.rota) {
+          const mv = this._manevralar(k, t);
+          if (mv) { this._gonder(k.id, { tip: 'rota', t, manevralar: mv }, 40 + mv.length * 22); k.sonRotaMesaji = t; }
+        }
+      }
+      // Hive: araçlara konum ve görüş ötesi bilgi
+      if (this.mod === 'hive' && t - this.sonKonum >= 1 / this.ayar.merkezKonumHz - 1e-6) {
+        this.sonKonum = t;
+        this._dolulukKur(t);
+        for (const k of this.araclar.values()) if (k.eslesme && t - k.sonT < 1.5) this._konumGonder(k, t);
+      }
+      if (t - this.sonBakim > 1) {
+        this.sonBakim = t;
+        this.ky.temizle(t);
+        for (const [id, k] of this.araclar) if (t - k.sonT > 4) {
+          if (k.rota) for (const kol of k.rota.kollar) this.atanan.set(kol, (this.atanan.get(kol) || 1) - 1);
+          this.ky.birak(id); this.araclar.delete(id);
+        }
+        for (const [id, o] of this.gozlenen) if (t - o.t > 3) this.gozlenen.delete(id);
+        let silindi = false;
+        for (const [id, h] of this.tehlikeler) if (t - h.t > 20) { this.tehlikeler.delete(id); silindi = true; }
+        for (const [id, tt] of this.kapaliYollar) if (t - tt > 150) { this.kapaliYollar.delete(id); silindi = true; }
+        if (silindi) this._herkesiYenidenRotala();
+        for (const [kol, v] of this.kolHiz) this.kolHiz.set(kol, v * 0.97 + kol.hiz * 0.03);
+        // eşleştirme doğruluğu (yalnızca ölçüm için gerçek dünyayla karşılaştırılır)
+        if (dunya) for (const k of this.araclar.values()) {
+          const a = dunya.araclar.get(k.id);
+          if (!a || !k.eslesme) continue;
+          this.ist.eslesmeToplam++;
+          if (k.eslesme.serit.no === a.serit.no || (a.degisim && k.eslesme.serit.no === a.degisim.eski.no)) this.ist.eslesmeDogru++;
+        }
+      }
+      this.ist.islemMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - bas;
+    }
+
+    // Merkezin dünya görüşü: şerit başına araçlar (bağlı + başkalarının gördüğü)
+    _dolulukKur(t) {
+      const D = this._doluluk = new Map();
+      const ekle = (serit, o) => { let l = D.get(serit); if (!l) { l = []; D.set(serit, l); } l.push(o); };
+      for (const k of this.araclar.values()) {
+        if (!k.eslesme || t - k.sonT > 1.5) continue;
+        ekle(k.eslesme.serit, { id: k.id, s: this._simdikiS(k, t), hiz: k.tel.hiz, ivme: k.tel.ivme, uzunluk: k.uzunluk, bagli: true, tip: k.tip, niyet: k.tel.niyet, k });
+      }
+      for (const o of this.gozlenen.values()) {
+        if (t - o.t > 1.5) continue;
+        ekle(o.serit, { id: o.id, s: Math.min(o.serit.uzunluk, o.s + o.hiz * (t - o.t)), hiz: o.hiz, uzunluk: o.uzunluk, bagli: false, tip: o.tip });
+      }
+      for (const l of D.values()) l.sort((a, b) => a.s - b.s);
+    }
+
+    _niyetBaglanti(L, niyet) {
+      if (!niyet || L.tip !== 'yol') return null;
+      let en = null, enF = 0.4;
+      for (const c of L.cikislar) { const f = Math.abs(M.aciFark(c.cikis.cizgi.basAci(), niyet.aci)); if (f < enF) { enF = f; en = c; } }
+      return en;
+    }
+
+    _konumGonder(k, t) {
+      const D = this._doluluk;
+      const L = k.eslesme.serit;
+      const s = this._simdikiS(k, t);
+      const msj = { tip: 'konum', t, kavsakMesafe: L.tip === 'yol' ? L.uzunluk - s : null, kavsakTip: L.tip === 'yol' ? L.son.tip : null, onde: null, konvoy: null, catisanlar: null, tehlikeler: null, tavsiyeHiz: null, isikTavsiye: false };
+      let bayt = 60;
+      const c = L.tip === 'yol' ? this._niyetBaglanti(L, k.tel.niyet) : L;
+      // 1) Yol boyunca öndeki araç (400 m'ye kadar, görüş ötesi dahil)
+      const yol = [[L, s]];
+      if (L.tip === 'yol' && c) yol.push([c, -Infinity]);
+      const son = c ? c.cikis : null;
+      if (son) yol.push([son, -Infinity]);
+      let ofs = -s, bulundu = null;
+      for (const [l, s0] of yol) {
+        const lst = D.get(l);
+        if (lst) for (const o of lst) {
+          if (o.id === k.id || o.s <= s0 + 0.01) continue;
+          const bos = ofs + o.s - o.uzunluk;
+          if (bos > 400) break;
+          bulundu = { mesafe: bos, hiz: o.hiz, ivme: o.bagli ? o.ivme : undefined, id: o.id, tir: o.tip === 'tir' && o.bagli };
+          break;
+        }
+        if (bulundu) break;
+        ofs += l.uzunluk;
+        if (ofs > 400) break;
+      }
+      // rotadaki sonraki kollar (çıkış şeridinin devamı)
+      if (!bulundu && son && k.rota && ofs < 400) {
+        const i = k.rota.kollar.indexOf(son.kol);
+        for (let j = i + 1; j > 0 && j < k.rota.kollar.length && ofs < 400; j++) {
+          const kol = k.rota.kollar[j];
+          ofs += 20;
+          for (const l of kol.seritler) {
+            const lst = D.get(l); if (!lst || !lst.length) continue;
+            const o = lst[0];
+            const bos = ofs + o.s - o.uzunluk;
+            if (bos < 400 && (!bulundu || bos < bulundu.mesafe)) bulundu = { mesafe: bos, hiz: o.hiz, id: o.id };
+          }
+          if (bulundu) break;
+          ofs += kol.uzunluk;
+        }
+      }
+      if (bulundu) { msj.onde = bulundu; bayt += 16; if (k.tip === 'tir' && bulundu.tir && bulundu.mesafe < 45) msj.konvoy = { mesafe: bulundu.mesafe, lider: bulundu.id }; }
+      // 2) Kavşakta çatışanlar (binaların arkası dahil, niyetleri biliniyor)
+      if (c && (L.tip === 'baglanti' || L.uzunluk - s < 170)) {
+        const benimKalan = L.tip === 'yol' ? L.uzunluk - s : -s;
+        const liste = [];
+        for (const kk of c.catismalar) {
+          const c2 = kk.diger;
+          const ic = D.get(c2);
+          if (ic) for (const o of ic) {
+            if (o.s - o.uzunluk > kk.sDiger + 1) continue;
+            const v = Math.max(o.hiz, 0.5), dist = kk.sDiger - o.s;
+            liste.push({ id: o.id, kutuda: true, varis: Math.max(0, dist / v), cikis: Math.max(0, (dist + o.uzunluk + 1) / v), oncelik: c2.oncelik, hiz: o.hiz, benimMesafe: benimKalan + kk.s });
+          }
+          const gl = D.get(c2.giris);
+          if (gl) for (let i = gl.length - 1, say = 0; i >= 0 && say < 3; i--, say++) {
+            const o = gl[i];
+            if (!o.bagli) continue;
+            const oc = this._niyetBaglanti(c2.giris, o.niyet);
+            if (oc !== c2) continue;
+            const isik2 = c2.giris.son.tip === 'isik' && this.isiklarAcik ? this.ag.isikDurumu(c2.giris.son, c2.giris.isikFazi, t).durum : null;
+            const dist = (c2.giris.uzunluk - o.s) + kk.sDiger, v = Math.max(o.hiz, 0.3);
+            liste.push({ id: o.id, kutuda: false, varis: dist / v, cikis: (dist + o.uzunluk + 1) / v, oncelik: c2.oncelik, hiz: o.hiz, durdu: o.hiz < 0.5 && c2.giris.uzunluk - o.s < 6, isik: isik2, benimMesafe: benimKalan + kk.s, mesafe: dist });
+          }
+        }
+        if (liste.length) { msj.catisanlar = liste; bayt += liste.length * 26; }
+      }
+      // 3) Tehlikeler (aynı yön, ileride)
+      if (this.tehlikeler.size && L.tip === 'yol') {
+        const th = [];
+        for (const h of this.tehlikeler.values()) {
+          if (h.serit.kol === L.kol && h.s > s) th.push({ sira: h.serit.sira, mesafe: h.s - s, tip: h.tip });
+          else if (k.rota) {
+            const i = k.rota.kollar.indexOf(L.kol), j = k.rota.kollar.indexOf(h.serit.kol);
+            if (i >= 0 && j === i + 1) th.push({ sira: h.serit.sira, mesafe: (L.uzunluk - s) + 20 + h.s, tip: h.tip });
+          }
+        }
+        if (th.length) { msj.tehlikeler = th; bayt += th.length * 14; }
+      }
+      // 4) Yeşil dalga hız tavsiyesi (ışıklar açıkken)
+      if (L.tip === 'yol' && L.son.tip === 'isik' && this.isiklarAcik && !this.rezervasyon) {
+        const d = L.uzunluk - s, v = k.tel.hiz;
+        if (d > 25 && d < 350) {
+          const tv = d / Math.max(v, 1);
+          const simdi = this.ag.isikDurumu(L.son, L.isikFazi, t);
+          const varista = this.ag.isikDurumu(L.son, L.isikFazi, t + tv);
+          if (varista.durum !== 'yesil') {
+            const ty = simdi.durum === 'yesil' ? (simdi.kalan + L.son.isik.sari + this.ag._yesileKalan(L.son, L.isikFazi, t + simdi.kalan + L.son.isik.sari)) : this.ag._yesileKalan(L.son, L.isikFazi, t);
+            const va = d / (ty + 2.0);   // yeşil başlangıcından 2 sn sonra: kutudaki son araçlar çıkmış olsun
+            if (va > 0.35 * L.hiz && va < v + 0.5) { msj.tavsiyeHiz = va; msj.isikTavsiye = true; bayt += 8; }
+          }
+        }
+      }
+      this.ist.konumMesaji++;
+      this._gonder(k.id, msj, bayt);
+    }
+  }
+  HS.Merkez = Merkez;
+})(typeof window !== 'undefined' ? window : globalThis);

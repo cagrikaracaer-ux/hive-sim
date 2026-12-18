@@ -1,0 +1,113 @@
+# Hive Trafik Simülasyonu
+
+Ortak bir merkez bilgisayara bağlı ("hive mind") otonom araçların, bugünkü merkezsiz otonom araçlardan ve insan sürücülerden daha verimli ve daha güvenli olup olmadığını sınamak için kurulmuş bir simülasyon. Kurulum ve sunucu gerekmez. Dosyalar bir web sitesine yüklendiği anda çalışır.
+
+## Bilgisayarında denemek
+
+`index.html` dosyasına çift tıkla. İnternet bağlantısı gerekmez.
+
+- Sürükle: haritayı kaydır. Tekerlek ya da iki parmak: yakınlaştır.
+- Bir araca dokun: kamerasının gördüklerini (yeşil çizgiler), algılama menzilini, merkezdeki rotasını (mavi) ve merkezin onu GPS'ten nereye oturttuğunu (pembe nokta) gösterir. Sağdaki panel aracın o anki kararını ve sebebini yazar.
+- 1× / 3× / 10× / 30×: zamanı hızlandırır.
+- **Karşılaştır**: senaryoları aynı trafikle ekransız koşturur, sonuçları tabloya döker, CSV indirir.
+
+## Temel kural: kim neyi bilir
+
+```
+ GERÇEK DÜNYA (sim/dunya.js)            Araçların gerçek konumu, ışıklar, engeller, çarpışmalar
+        │ kamera (sim/algilama.js)       Menzil, görüş açısı, bina ve araç arkası görünmez, ölçüm hatası
+        ▼
+ ARAÇ BEYNİ (araclar/arac.js)            HARİTAYI BİLMEZ. Yolu, şeritleri, levhayı, ışığı, diğer araçları görür
+        │ ▲  telemetri 5 Hz / konum ve komut 5 Hz (sim/ag.js: gecikme, paket kaybı)
+        ▼ │
+ HIVE MERKEZ (merkez/merkez.js)          Haritayı bilir. Ama kapanan yolu, kazayı, engeli ancak
+                                         bir araç görüp bildirince öğrenir
+```
+
+Araç kendi GPS'ini bilir (±2,5 m hatalı). Merkez bu gürültülü konumu haritaya oturtur (yol eşleştirme) ve araca "şu şeritte, kavşağa 140 m kaldı" bilgisini yollar. Araç ne zaman ne yapacağını böyle bilir. Kavşağı kamerasıyla görünce çıkışları kendisi seçer.
+
+## Klasörler
+
+| Dosya | Ne işe yarar | Dokunmalı mısın? |
+|---|---|---|
+| `harita/sehir.js` | Harita: düğümler, yollar, şerit sayıları, hız sınırları, ışıklar, binalar | Evet |
+| `ayarlar.js` | Açılış ayarları: mod, trafik talebi, tır oranı, ağ gecikmesi, GPS hatası | Evet |
+| `araclar/otomobil.js` | Tesla benzeri otomobil: boyut, fren, kamera menzili, üç sürücü profili | Evet |
+| `araclar/tir.js` | Tır: ayrı hız sınırı (85 km/s), yavaş ivme, havalı fren gecikmesi, yüksek kabin, konvoy | Evet |
+| `araclar/arac.js` | Araç beyni: takip, şerit değiştirme, kavşak, ışık, DUR, rezervasyon takibi | İstersen |
+| `merkez/merkez.js` | Hive merkez bilgisayarı: eşleştirme, canlı rota, görüş ötesi bilgi, tehlike yayını, yeşil dalga, konvoy | İstersen |
+| `merkez/kavsak-yonetimi.js` | Işıksız kavşak: çatışma noktası bazlı geçiş izni | İstersen |
+| `merkez/rota.js` | Yol bulma (Dijkstra) | Hayır |
+| `sim/` | Fizik, kamera, haberleşme ağı, ölçüm, ekran | Hayır |
+| `test/` | Ekransız testler (Node.js) | Sadece çalıştır |
+| `SURUMLER.md` | Sürüm notları | Yeni sürümde bir satır ekle |
+
+Her dosyanın başında Türkçe açıklama var. Bir dosyayı değiştirince sayfayı yenilemen yeterli. Yazım hatası yaparsan üstte kırmızı şerit hangi dosyanın hangi satırında sorun olduğunu söyler.
+
+## Haritayı değiştirmek
+
+`harita/sehir.js` iki listeden oluşur.
+
+**Düğüm:** `['B2', 960, 560, 'isik', { faz: 33 }]`
+- Konum metre cinsindendir. x sağa, y aşağı doğru artar.
+- Tipler: `isik` (trafik ışığı), `dur` (dört yönlü DUR), `oncelik` (ana yol öncelikli; `ana: ['yol1','yol2']`), `giris` (araçların doğduğu ve gittiği kapı; `otomobil` ve `tir` ağırlıkları).
+
+**Yol:** `['c560_1', 'B1', 'B2', 2, 2, 50, { ad: 'İstiklal Caddesi' }]`
+- Sırasıyla: id, başlangıç, bitiş, A→B şerit sayısı, B→A şerit sayısı, hız sınırı.
+- Tek yönlü yol için B→A şerit sayısını 0 yap.
+- Ek ayarlar: `ara: [[x,y],...]` kıvrım noktaları, `tirYasak: true`, `tirHiz: 40`, `kopru: [0.3, 0.7]` köprü olan kısım.
+
+Örnek: Lale Sokak'ı tırlara kapatmak için o satırın sonuna `tirYasak: true` ekle. Yeni bir kavşak için önce düğümü, sonra ona bağlanan yolları yaz.
+
+Binalar `[x1, y1, x2, y2]` dikdörtgendir ve kameraların görüşünü keser. Kavşak köşesindeki bina, çapraz gelen aracın geç görülmesine yol açar. Hive'ın kavşaklarda fark yarattığı yer burasıdır.
+
+## Ekrandan müdahale
+
+| Araç | Ne olur |
+|---|---|
+| ⚠ Engel | Tıkladığın şeride engel koyar. Engele tekrar dokununca kalkar. Araçlar ancak görünce fark eder. İlk gören hive aracı merkeze bildirir, merkez arkadakileri önceden uyarır |
+| ⛔ Yol kapat/aç | Yolu iki yönde kapatır. Merkez bunu bilmez; bir araç kapalı girişi görüp bildirince herkesin rotasını değiştirir |
+| 💥 Kaza | Seçtiğin aracı arızalı ya da kazalı yapar (şeridi tıkar) |
+| 📡 Ağı kes | Bütün paketleri düşürür. Hive araçları merkezsiz kalınca nasıl davranıyor, buradan görülür |
+
+## Modlar ve karşılaştırma
+
+| Senaryo | Ne |
+|---|---|
+| İnsan sürücüler | Tepki gecikmesi (~1 sn), dikkat dağınıklığı, kör nokta, bazen sinyal vermeme, limiti aşan sürücüler. Telefondaki navigasyonla gider |
+| Bağımsız otonom | Bugünkü FSD gibi: 8 kamera, 360° görüş, ama merkez yok. Trafik bilgisi olmayan sıradan navigasyon kullanır |
+| Karışık | Araçların bir kısmı hive'a bağlı, kalanı insan. Merkez bağlı olmayanları ancak hive araçlarının kameralarından görür |
+| Hive, ışıklı | Merkeze bağlı. Canlı rota, görüş ötesi kuyruk ve kavşak bilgisi, tehlike yayını, yeşil dalga hız tavsiyesi, tır konvoyu |
+| Hive, ışıksız | Yukarıdakine ek olarak trafik ışıkları kapanır. Araç kavşağa girmek için merkezden saat alır ve durmadan geçer |
+
+Ölçülenler:
+- **Verim:** tamamlanan yolculuk/saat, ortalama ve en kötü %5 yolculuk süresi, gecikme oranı (gerçek süre / serbest akış süresi), ortalama hız, durma sayısı, enerji (kWh/100 km, otomobil ve tır ayrı; frenle geri kazanım dahil).
+- **Güvenlik:** çarpışma, yakın kaçış (çarpışmaya kalan süre TTC < 1,5 sn), kavşakta yakın geçiş (aynı noktadan iki aracın geçişi arasında 1 sn'den az: PET), sert fren, kırmızıda geçiş.
+- **Ağ:** mesaj sayısı, gecikme, kayıp, bant genişliği. Merkezin yol eşleştirme doğruluğu.
+
+Tek koşu tek tohumdur. Sağlam sonuç için birkaç farklı tohumla tekrarla. Sonuç ne çıkarsa tablo onu gösterir; hiçbir senaryo kazansın diye ayarlanmadı.
+
+## Model ayrıntıları
+
+- **Araç takibi:** ACC modeli (IDM + sabit ivme sezgisi). IDM'in, araya giren araçta aşırı fren yapma sorununu giderir.
+- **Şerit değiştirme:** MOBIL benzeri. Kazanç, arkadakine verilen rahatsızlık ve nezaket katsayısı hesaba katılır. Tırlar 3+ şeritli yolda en sol şeride geçmez.
+- **Kavşak:** her kavşak bağlantısının çatışma noktaları haritadan hesaplanır. Araçlar kameralarıyla gördükleri araçların sinyalinden niyetlerini tahmin eder. Hive araçları niyeti merkezden kesin bilir.
+- **Işıksız kavşak:** merkez, her çatışma noktasında araçların bulunacağı zaman pencerelerini ayırır (0,8 sn pay, tırda 1,2 sn) ve çakışmayan en erken giriş saatini verir. Araç sanal bir öncü aracı izleyerek o saatte çizgide olur.
+- **Fizik:** şerit üzerinde hareket, aktüatör gecikmesi, motor gücüyle sınırlı ivme. Çarpışma 2B gövdelerle (tır 3 parça) gerçekten kontrol edilir. Yani çarpışmalar kurguyla engellenmez; yanlış karar gerçekten kazaya döner.
+- **Enerji:** yuvarlanma direnci + hava direnci + ivme. Frenle geri kazanım ve yardımcı yük dahil. Konvoyda arkadaki tır daha az hava direnci görür.
+
+## Bilinen sınırlar
+
+- Görüntü 2B ve sadedir; teknik ayrıntıya odaklanmak için bilerek böyle.
+- Araçlar şerit merkezinde ilerler; direksiyon dinamiği yok. Şerit değiştirme yanal geçişle modellenir.
+- Yaya, bisiklet, hava koşulu, yokuş yok.
+- Merkez tek bir sunucu kabul edilir. Merkezin çökmesi "Ağı kes" ile denenebilir.
+
+## Testler
+
+Node.js ile, tarayıcı olmadan:
+
+```
+node test/t1_temel.js hive 300 rezervasyon     # 5 dakika koştur, özet bas
+node test/t2_karsilastirma.js 10 42             # 5 senaryo, 10 dakika ölçüm, tohum 42
+```

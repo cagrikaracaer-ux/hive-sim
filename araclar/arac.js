@@ -1,0 +1,527 @@
+/* =====================================================================
+   ARAÇ BEYNİ — araclar/arac.js
+   Bir aracın sürüş yazılımı. Haritayı BİLMEZ. Girdileri:
+     1) Kendi kameralarının sahnesi (sim/algilama.js üretir)
+     2) Ağdan gelen mesajlar (merkez ya da navigasyon servisi)
+   Çıktıları: gaz/fren (ivme), şerit değiştirme, kavşakta çıkış seçimi,
+   sinyal ve merkeze giden telemetri.
+   Sürüş modeli: IDM (araç takibi) + MOBIL benzeri şerit değiştirme +
+   kavşakta boşluk kabulü / DUR sırası / ışık / rezervasyon takibi.
+   ===================================================================== */
+(function (g) {
+  'use strict';
+  const HS = g.HS, M = HS.M;
+
+  class AracBeyni {
+    constructor(o) {
+      const r = this.r = o.rastgele;
+      this.id = o.id; this.tip = o.tip; this.spec = o.spec; this.surucu = o.surucu;
+      this.bagli = o.bagli;                 // hive merkezine bağlı mı
+      this.hedef = o.hedef;                 // varış adresi {x, y, ad}
+      this.ayar = o.ayar;
+      this.rezervasyonModu = !!o.rezervasyonModu;
+      const S = o.spec.surus[o.surucu];
+      const sap = (ort, s) => (s ? r.normal(ort, s) : ort);
+      this.menzil = o.spec.algilayici[o.surucu === 'insan' ? 'insan' : 'otonom'].menzil;
+      this.p = {
+        T: Math.max(0.6, sap(S.T, S.Tsapma)), konvoyT: S.konvoyT || S.T,
+        s0: S.s0, a: S.a, b: S.b, nezaket: S.nezaket,
+        aralikKabul: Math.max(1.2, sap(S.aralikKabul, S.aralikSapma)),
+        tepki: Math.max(0.05, sap(S.tepki, S.tepkiSapma)),
+        hizCarpani: S.hizCarpani ? M.sinirla(sap(S.hizCarpani, S.hizCarpaniSapma), 0.85, 1.25) : 1,
+        sinyal: S.sinyalKullanimi === undefined ? 1 : S.sinyalKullanimi,
+        dikkatOran: (S.dikkatsizlikSaatte || 0) / 3600, dikkatSn: S.dikkatsizlikSn || 0,
+      };
+      this.insan = this.surucu === 'insan';
+      this.uzunluk = o.spec.uzunluk;
+      this.hizLimiti = 50 / 3.6;            // levha okunana dek şehir içi varsayımı
+      this.odometre = 0; this.sonT = -1;
+      this.manevralar = [];                 // [{kalanOdo, donus, aci, seritler}]
+      this.hk = null;                       // merkezden son konum mesajı
+      this.rez = null;                      // kavşak rezervasyonu
+      this.secim = null;                    // seçilen çıkış (sahneden)
+      this.hedefSira = null;
+      this.sinyal = null; this.sinyalT = 0; this.sinyalKullan = r() < this.p.sinyal;
+      this.sonSeritKarar = -5;
+      this.durduBurada = false; this.durmaZamani = 0;
+      this.tampon = []; this.sonIvme = 0;
+      this.dikkatsizBitis = -1;
+      this.sonrakiDikkat = this.p.dikkatOran > 0 ? r.ustel(this.p.dikkatOran) : Infinity;
+      this.sonTelemetri = -10; this.sonNesneRaporu = -10;
+      this.olaylar = []; this.bildirilen = new Set();
+      this.rotaDisi = false; this.navIstendi = false;
+      this.durum = 'Yola çıktı';
+      this.talep = null; this.sonTalep = -9;
+      this.sonGorulenKavsakMesafe = null;
+    }
+
+    /* ---------- Gelen mesajlar ---------- */
+    al(m) {
+      if (m.tip === 'rota') {
+        this.manevralar = m.manevralar.map(x => ({ ...x, kalanOdo: this.odometre + x.mesafe }));
+        this.rotaDisi = false; this.navIstendi = false;
+      } else if (m.tip === 'konum') {
+        this.hk = m; this.hk.alOdo = this.odometre;
+      } else if (m.tip === 'rez') {
+        this.rez = { tGiris: m.tGiris, vGiris: m.vGiris, aci: m.aci, kavsakOdo: this.odometre + m.mesafe };
+      } else if (m.tip === 'rezYok') {
+        this.rez = null;
+      }
+    }
+
+    _manevra(kavsakMesafe) {
+      // görünen kavşağa denk gelen ilk manevra
+      while (this.manevralar.length && this.manevralar[0].kalanOdo - this.odometre < -25) this.manevralar.shift();
+      const m = this.manevralar[0];
+      if (!m) return null;
+      const kalan = m.kalanOdo - this.odometre;
+      if (kavsakMesafe == null) return m;
+      return Math.abs(kalan - kavsakMesafe) < 45 ? m : null;
+    }
+
+    /* ---------- IDM ---------- */
+    _idm(v, vL, bosluk, v0, T) {
+      const p = this.p;
+      const dv = v - vL;
+      const sStar = p.s0 + Math.max(0, v * (T || p.T) + v * dv / (2 * Math.sqrt(p.a * p.b)));
+      const etk = this._serbest(v, v0);
+      return etk - p.a * Math.pow(sStar / Math.max(bosluk, 0.1), 2);
+    }
+    _serbest(v, v0) {
+      // istenen hızın üstündeyken (limit düştü, dönüş, tavsiye) yumuşak yavaşla; IDM terimi burada patlar
+      if (v > v0) return -Math.min(this.p.b * 0.7, 0.5 + (v - v0) * 0.6);
+      return this.p.a * (1 - Math.pow(v / Math.max(v0, 0.1), 4));
+    }
+    // Araç takibi: ACC modeli (IDM + sabit ivme sezgisi, Kesting & Treiber).
+    // IDM'nin araya giren araçta ya da uzaktaki duran nesnede aşırı frenlemesini önler.
+    _takip(v, vL, bosluk, v0, T, aL) {
+      const sn = Math.max(bosluk, 0.1);
+      const aI = this._idm(v, vL, sn, v0, T);
+      const at = Math.min(aL || 0, this.p.a);
+      let aC;
+      if (at < 0 && vL * (v - vL) <= -2 * sn * at) aC = (v * v * at) / (vL * vL - 2 * sn * at);
+      else aC = at - (v > vL ? (v - vL) * (v - vL) : 0) / (2 * sn);
+      let a = aI >= aC ? aI : 0.01 * aI + 0.99 * (aC + this.p.b * Math.tanh((aI - aC) / this.p.b));
+      if (v > vL && sn > this.p.s0 + 1 + v * 0.3) {
+        const kin = -((v - vL) * (v - vL)) / (2 * Math.max(sn - this.p.s0 - v * 0.2, 0.5)) + Math.min(aL || 0, 0);
+        a = Math.max(a, kin * 1.2);
+      }
+      return a;
+    }
+    // Çizgide durma: gereken yavaşlama rahat frenin yarısını aşınca sabit yavaşlamayla dur; yakında süzül
+    _dur(v, d) {
+      if (d <= 0.2) return v > 0.2 ? -Math.max(this.p.b, v * v / 0.4) : -this.p.b;
+      const gerek = (v * v) / (2 * (d - 0.2));
+      if (gerek >= this.p.b * 0.45) return -gerek;
+      if (d < 15) { const vt = Math.sqrt(2 * 0.4 * this.p.b * (d - 0.2)); return Math.min(this.p.a * 0.6, (vt - v) * 1.2); }
+      return Infinity;
+    }
+    // Rezervasyon takibi: tGiris anında çizgide, vGiris hızıyla olacak "sanal araç"ı izle
+    _rezTakip(v, d, r, t) {
+      const D = r.tGiris - t;
+      const vg = Math.max(r.vGiris, 2.5);
+      const dRef = vg * Math.max(D, 0);          // sanal aracın çizgiye uzaklığı
+      const hata = d - dRef;                      // + : geride kaldım, hızlan
+      let vHedef = vg + 0.6 * hata;
+      if (D > 0.3 && d < 3) vHedef = Math.min(vHedef, 0);
+      vHedef = M.sinirla(vHedef, 0, Math.max(vg, this.hizLimiti * this.p.hizCarpani));
+      return M.sinirla((vHedef - v) * 1.2, -this.p.b * 1.6, this._azamiIvme(v));
+    }
+    // d metreyi, en çok vmax hıza a ivmeyle çıkarak kaç saniyede gider
+    _sure(d, v, vmax, a) {
+      if (d <= 0) return 0;
+      if (v >= vmax) return d / Math.max(v, 0.5);
+      const tH = (vmax - v) / a, sH = (v + vmax) / 2 * tH;
+      if (sH >= d) return (-v + Math.sqrt(v * v + 2 * a * d)) / a;
+      return tH + (d - sH) / vmax;
+    }
+    _azamiIvme(v) {
+      const sp = this.spec;
+      return Math.min(sp.azamiIvme, (sp.tamGuc * 1000) / (sp.kutle * Math.max(v, 1)));
+    }
+
+    _istenenHiz(S) {
+      let v0 = Math.min(this.hizLimiti * this.p.hizCarpani, this.spec.azamiHiz / 3.6);
+      if (S.serit.baglantida && this.secim) {
+        const vd = Math.sqrt(this.spec.yanalIvme * Math.min(this.secim.R, 400));
+        v0 = Math.min(v0, vd);
+      }
+      if (this.hk && this.hk.tavsiyeHiz && this.bagli) v0 = Math.min(v0, Math.max(this.hk.tavsiyeHiz, 3));
+      return Math.max(v0, 1);
+    }
+
+    /* ---------- Ana karar (10 Hz) ---------- */
+    karar(S, t) {
+      const dt = this.sonT >= 0 ? t - this.sonT : 0;
+      this.sonT = t;
+      this.odometre += S.hiz * dt;
+      // İnsan: dikkat dağınıklığı — sahne işlenmez, son komut sürer
+      if (this.insan) {
+        if (t >= this.sonrakiDikkat) {
+          this.dikkatsizBitis = t + this.p.dikkatSn;
+          this.sonrakiDikkat = t + this.p.dikkatSn + this.r.ustel(this.p.dikkatOran);
+        }
+        if (t < this.dikkatsizBitis) { this.durum = 'Dikkati dağıldı'; return { ivme: this._gecikme(t, this.sonIvme), serit: null, cikis: this.secim ? this.secim.id : null, sinyal: this.sinyal }; }
+      }
+      if (S.levha) {
+        let h = S.levha.hiz;
+        if (this.tip === 'tir' && S.levha.tirHiz) h = Math.min(h, S.levha.tirHiz);
+        this.hizLimiti = h;
+      }
+      if (!S.serit.baglantida && this._oncekiBaglantida) { this.saridaGecti = false; this.durduBurada = false; this.rez = null; this.secim = null; this.hedefSira = null; this.sinyalKullan = this.r() < this.p.sinyal; }
+      this._oncekiBaglantida = S.serit.baglantida;
+      this._yolBasi = S.serit.yolBasi;
+
+      const v = S.hiz;
+      const v0 = this._istenenHiz(S);
+      let a = this._serbest(v, v0), neden = 'Seyir';
+      const birak = (deger, n) => { if (deger < a) { a = deger; neden = n; } };
+
+      // Öndeki araç (kamera)
+      if (S.onde) {
+        let T = this.p.T;
+        if (this.bagli && this.hk && this.hk.konvoy && Math.abs(this.hk.konvoy.mesafe - S.onde.mesafe) < 8) T = this.p.konvoyT;
+        let vL = S.onde.hiz;
+        // V2X: merkez liderin ivmesini bildirdiyse öngör
+        if (this.bagli && this.hk && this.hk.onde && this.hk.onde.ivme !== undefined && Math.abs(this.hk.onde.mesafe - S.onde.mesafe) < 10) vL = Math.max(0, vL + Math.min(0, this.hk.onde.ivme) * 0.6);
+        const aL = this.bagli && this.hk && this.hk.onde && this.hk.onde.ivme !== undefined && Math.abs(this.hk.onde.mesafe - S.onde.mesafe) < 10 ? this.hk.onde.ivme : (S.onde.fren ? -2 : 0);
+        birak(this._takip(v, vL, S.onde.mesafe, v0, T, aL), S.onde.kaza ? 'Önde kaza' : S.onde.sabit ? 'Önde engel' : (T < this.p.T ? 'Konvoyda' : 'Öndeki aracı izliyor'));
+      }
+      // Hive: kameranın göremediği öndeki araç (viraj, menzil ötesi kuyruk)
+      if (this.bagli && this.hk && this.hk.onde) {
+        const yas = t - this.hk.t;
+        const m = this.hk.onde.mesafe - (this.odometre - this.hk.alOdo) + this.hk.onde.hiz * yas;
+        if (yas < 1.0 && m > this.menzil * 0.7 && (!S.onde || m > S.onde.mesafe + 15)) birak(this._takip(v, this.hk.onde.hiz, m, v0, this.p.T, this.hk.onde.ivme), 'Merkez: ileride kuyruk');
+      }
+      // Nezaket: önüme girmek isteyene yer aç
+      if (!S.serit.baglantida) for (const k of S.kaynasanlar) {
+        if (this.r() < this.p.nezaket * 0.5 + (this.bagli ? 0.3 : 0)) birak(Math.max(this._idm(v, k.hiz, k.mesafe, v0), -1.5), 'Yol açıyor');
+      }
+
+      // Kavşak
+      const kv = this._kavsak(S, t, v, v0);
+      if (kv.ivme !== undefined) birak(kv.ivme, kv.neden);
+
+      // Şerit değiştirme
+      let serit = null;
+      const sd = this._seritKarari(S, t, v, v0, a);
+      if (sd) { if (sd.serit) serit = sd.serit; if (sd.ivme !== undefined) birak(sd.ivme, sd.neden); if (sd.neden && !sd.ivme) neden = sd.neden; }
+
+      // Acil fren
+      if (S.onde && v > S.onde.hiz) {
+        const ttc = S.onde.mesafe / (v - S.onde.hiz);
+        if (ttc < 1.2 || S.onde.mesafe < 0.8) { a = -this.spec.acilFren; neden = 'ACİL FREN'; }
+      }
+      a = M.sinirla(a, -this.spec.acilFren, this._azamiIvme(v));
+      this.sonIvme = a;
+      this.durum = neden;
+      return { ivme: this.insan ? this._gecikme(t, a) : a, serit, cikis: this.secim ? this.secim.id : null, sinyal: this.sinyal };
+    }
+
+    _gecikme(t, a) {
+      this.tampon.push({ t: t + this.p.tepki, a });
+      while (this.tampon.length > 1 && this.tampon[1].t <= t) this.tampon.shift();
+      if (this.tampon[0].t <= t) this._uygulanan = this.tampon[0].a;
+      return this._uygulanan !== undefined ? this._uygulanan : 0;
+    }
+
+    /* ---------- Kavşak davranışı ---------- */
+    _kavsak(S, t, v, v0) {
+      const K = S.kavsak;
+      const sonuc = {};
+      if (S.serit.baglantida) {
+        this.sinyal = this.secim && this.secim.donus !== 'duz' && this.sinyalKullan ? this.secim.donus : null;
+        // Kutunun içinde: yolumu kesmek üzere olan araç varsa dur (son savunma)
+        // Kutunun içinde durmak başka yolları tıkar: ancak çatışma noktasından ÖNCE durabiliyorsam dur
+        for (const k of S.catisanlar) {
+          if (k.tip === 'birlesme' || k.benimMesafe <= 1.5) continue;
+          const t1 = k.benimMesafe / Math.max(v, 1), t1c = t1 + (this.uzunluk + 1) / Math.max(v, 2);
+          if (!(t1 < k.cikis + 0.3 && t1c > k.varis - 0.3)) continue;
+          if (!(k.kutuda && k.varis < 0.3)) continue;      // nokta şu an doluysa
+          const d = k.benimMesafe - 1.5;
+          if (v * v / (2 * this.spec.acilFren * 0.8) < d) {
+            const ai = this._dur(v, d);
+            if (ai < (sonuc.ivme === undefined ? Infinity : sonuc.ivme)) { sonuc.ivme = ai; sonuc.neden = 'Kavşak içinde yol veriyor'; }
+          }
+        }
+        return sonuc;
+      }
+      // Rezervasyon modunda: kavşak henüz görünmese de merkezin verdiği mesafeyle erkenden izin iste
+      if (this.rezervasyonModu && (!K || K.tip !== 'giris')) {
+        let dK = K ? K.mesafe : null, aci = null;
+        if (!K && this.hk && this.hk.kavsakMesafe != null && this.hk.kavsakTip !== 'giris') dK = this.hk.kavsakMesafe - (this.odometre - this.hk.alOdo);
+        const m = this._manevra(dK);
+        aci = this.secim ? this.secim.aci : (m ? m.aci : null);
+        if (dK !== null && dK < 420 && aci !== null) this.talep = { mesafe: dK, aci };
+        if (!K && this.rez && dK !== null && dK > 5) {
+          const D = this.rez.tGiris - t;
+          if (D > 0.3) { const ai = this._rezTakip(v, dK, this.rez, t); if (ai < 0) { sonuc.ivme = ai; sonuc.neden = `İzinli geçiş: ${D.toFixed(1)} sn sonra`; } }
+        }
+      }
+      if (!K) { this.secim = null; return sonuc; }
+      if (K.tip === 'giris') { this.secim = null; this.sinyal = null; sonuc.neden = 'Çıkışa gidiyor'; return sonuc; }
+      this.sonGorulenKavsakMesafe = K.mesafe;
+
+      this._cikisSec(S, t);
+      const sec = this.secim;
+      if (sec) {
+        this.sinyal = (sec.donus === 'sag' || sec.donus === 'sol') && K.mesafe < 110 && this.sinyalKullan ? sec.donus : (sec.donus === 'geri' ? 'sol' : null);
+      }
+      let ivme = Infinity, neden = null;
+      if (sec) {
+        const vd = Math.min(sec.hiz * this.p.hizCarpani, Math.sqrt(this.spec.yanalIvme * Math.min(sec.R, 400)));
+        if (v > vd) { const ai = (vd * vd - v * v) / (2 * Math.max(K.mesafe - 1, 1)); if (ai < -this.p.b * 0.3 && ai < ivme) { ivme = ai; neden = 'Dönüş için yavaşlıyor'; } }
+      }
+      const durAt = (n) => { const ai = this._dur(v, K.mesafe - 0.8); if (ai < ivme) { ivme = ai; neden = n; } else if (ai === Infinity && !neden) neden = n; };
+      const durabilir = v * v / (2 * this.p.b) < K.mesafe - 1;
+      const acilDurabilir = v * v / (2 * this.spec.acilFren * 0.6) < K.mesafe - 0.5;
+
+      if (!sec) {
+        if (this.hedefSira === null) durAt('Yol arıyor'); else neden = 'Dönüş şeridine geçmeye çalışıyor';
+        if (K.tip === 'isik' && ((K.isik === 'kirmizi' && (acilDurabilir || v < 3)) || (K.isik === 'sari' && durabilir))) durAt('Kırmızı ışık');
+        if (K.tip === 'dur' && !this.durduBurada) durAt('DUR levhası');
+      }
+      else if (this.rezervasyonModu) {
+        this.talep = { mesafe: K.mesafe, aci: sec.aci };
+        const r = this.rez;
+        if (!r || Math.abs(M.aciFark(r.aci, sec.aci)) > 0.35) durAt('Merkezden geçiş izni bekliyor');
+        else {
+          const D = r.tGiris - t;
+          const gecKalir = D < -0.8 && K.mesafe > 4;
+          if (gecKalir && acilDurabilir) { this.rez = null; this._olay('rezIptal', { mesafe: K.mesafe }); durAt('Geç kaldı, yeni izin istiyor'); }
+          else {
+            const ai = this._rezTakip(v, K.mesafe, r, t);
+            if (ai < ivme) { ivme = ai; neden = D > 0.2 ? `İzinli geçiş: ${D.toFixed(1)} sn sonra` : 'İzinle geçiyor'; }
+            if (K.mesafe < 3 && D > 0.6 && v < 2) durAt('İzin saatini bekliyor');
+          }
+          const c = this._catisma(S, v, sec, true);
+          if (c) durAt(c);
+        }
+      } else if (K.tip === 'isik') {
+        if (K.isik === 'kirmizi') { if ((acilDurabilir && !this.saridaGecti) || v < 3) durAt('Kırmızı ışık'); else if (this.saridaGecti) neden = 'Sarıda geçiyor'; }
+        else if (K.isik === 'sari') { if (durabilir && !this.saridaGecti) durAt('Sarı ışık: duruyor'); else this.saridaGecti = true; }
+        else this.saridaGecti = false;
+        if (K.isik !== 'kirmizi' && (K.isik !== 'sari' || !durabilir)) {
+          const c = this._catisma(S, v, sec, false);
+          if (c && acilDurabilir) durAt(c);
+          if (this.bagli && this.hk && this.hk.isikTavsiye) neden = neden || 'Yeşil dalga hızında';
+        }
+      } else if (K.tip === 'dur') {
+        const durdu = v < (this.insan && this.r() < 0.2 ? 1.5 : 0.3) && K.mesafe < 4;
+        if (!this.durduBurada && durdu) { this.durduBurada = true; this.durmaZamani = t; }
+        if (!this.durduBurada) durAt('DUR levhası');
+        else {
+          const bekleme = t - this.durmaZamani;
+          const once = S.durBekleyenler.some(b => b.durmaZamani < this.durmaZamani - 0.4);
+          if (once && bekleme < 7) durAt('DUR: sırasını bekliyor');
+          else { const c = this._catisma(S, v, sec, false, true); if (c) durAt(c); }
+        }
+      } else {
+        const c = this._catisma(S, v, sec, false);
+        if (c && acilDurabilir) durAt(c);
+        else if (sec.oncelik === 1 && K.mesafe < 40 && !this.bagli) {
+          // tali yoldan ana yola: görüş kısıtlı, yaklaşırken yavaşla
+          const vy = 4 + K.mesafe * 0.25;
+          if (v > vy) { const ai = (vy * vy - v * v) / (2 * Math.max(K.mesafe, 1)); if (ai < ivme) { ivme = ai; neden = 'Tali yoldan çıkıyor'; } }
+        }
+      }
+      // Kavşağı tıkama: çıkışta yer yoksa girme
+      if (sec && sec.bosluk < this.uzunluk + 3 && durabilir) durAt('Çıkış dolu, kavşağı tıkamıyor');
+      if (ivme < Infinity) sonuc.ivme = ivme;
+      if (neden) sonuc.neden = neden;
+      return sonuc;
+    }
+
+    // Çatışan trafik: yol vermem gerekiyor mu? Gerekiyorsa sebebi döner
+    _catisma(S, v, sec, rezervasyon, durKavsagi) {
+      const liste = S.catisanlar.slice();
+      if (this.bagli && this.hk && this.hk.catisanlar && t_taze(this.hk, S.t)) {
+        const var_ = new Set(liste.map(k => k.id));
+        for (const k of this.hk.catisanlar) if (!var_.has(k.id)) liste.push(Object.assign({ merkezden: true }, k));
+      }
+      const amax = this._azamiIvme(v);
+      for (const k of liste) {
+        if (rezervasyon && !k.kutuda) continue;           // rezervasyonda merkez ayırır; yine de kutudakine bak
+        if (!k.kutuda && k.isik === 'kirmizi' && (k.durdu || k.hiz < 1)) continue;
+        if (durKavsagi && !k.kutuda && k.durdu) continue;
+        const d1 = Math.max(0, k.benimMesafe);
+        const vg = Math.max(v, Math.min(sec.hiz, Math.sqrt(this.spec.yanalIvme * Math.min(sec.R, 400))));
+        const aa = Math.max(Math.min(amax, this.p.a), 0.4);
+        const t1 = this._sure(d1, v, vg, aa);
+        const t1c = this._sure(d1 + this.uzunluk + 2, v, vg, aa);
+        const marj = rezervasyon ? 0.25 : this.p.aralikKabul / 2;
+        if (!(t1 < k.cikis + marj && t1c > k.varis - marj)) continue;
+        if (k.kutuda) return 'Kavşaktaki araca yol veriyor';
+        if (k.oncelik > sec.oncelik) return k.merkezden ? 'Merkez: görünmeyen araca yol veriyor' : 'Yol veriyor';
+        if (k.oncelik === sec.oncelik && k.varis < t1) return 'Önce gelene yol veriyor';
+        if (k.varis < 1.3 && k.hiz > 5) return 'Savunmacı: yol veriyor';
+      }
+      return null;
+    }
+
+    _cikisSec(S, t) {
+      const K = S.kavsak;
+      const uygun = K.cikislar.filter(e => !e.kapali && !(this.tip === 'tir' && e.tirYasak));
+      for (const e of K.cikislar) if (e.kapali && !this.bildirilen.has('k' + e.id)) { this.bildirilen.add('k' + e.id); this._olay('kapali', { aci: e.aci, mesafe: K.mesafe }); }
+      const m = this._manevra(K.mesafe);
+      // Mevcut seçim hâlâ geçerli mi
+      if (this.secim) {
+        const e = uygun.find(x => x.id === this.secim.id);
+        if (e) {
+          const uyuyor = !m || Math.abs(M.aciFark(e.aci, m.aci)) < 0.35;
+          const gec = K.mesafe < 20 + S.hiz * S.hiz / (2 * this.p.b);   // son anda yön değiştirmek tehlikeli
+          if (uyuyor || this.rotaDisi || gec) {
+            if (!uyuyor && gec && !this.rotaDisi) { this.rotaDisi = true; this._olay('sapma', {}); }
+            this.secim = e; return;
+          }
+        }
+      }
+      this.secim = null;
+      const v = S.hiz;
+      const yapilabilir = (e) => {
+        const vd = Math.min(e.hiz, Math.sqrt(this.spec.yanalIvme * Math.min(e.R, 400)));
+        return v <= vd || (v * v - vd * vd) / (2 * Math.max(K.mesafe - 1, 1)) <= this.p.b * 1.6;
+      };
+      if (m) {
+        let en = null, enF = 0.35;
+        for (const e of uygun) { const f = Math.abs(M.aciFark(e.aci, m.aci)); if (f < enF) { enF = f; en = e; } }
+        if (en && yapilabilir(en)) { this.secim = en; this.hedefSira = null; return; }
+        if (en) { this.hedefSira = null; if (!this.rotaDisi) { this.rotaDisi = true; this._olay('sapma', {}); } }
+        else {
+        // Talimattaki çıkış başka şeritten
+        const siralar = K.seritYonleri.filter(l => l.yonler.some(y => Math.abs(M.aciFark(y.aci, m.aci)) < 0.35)).map(l => l.sira);
+        const kapaliMi = K.cikislar.some(e => e.kapali && Math.abs(M.aciFark(e.aci, m.aci)) < 0.35);
+        if (siralar.length && !kapaliMi) {
+          const sira = S.serit.sira;
+          this.hedefSira = siralar.reduce((b, x) => (Math.abs(x - sira) < Math.abs(b - sira) ? x : b), siralar[0]);
+          if (K.mesafe > 25 + S.hiz * S.hiz / (2 * this.p.b)) return;   // henüz vakit var: şerit değiştir
+        }
+        // Kaçırdı ya da kapalı: elindekinden seç, yeniden rota iste
+        this.hedefSira = null;
+        if (!this.rotaDisi) { this.rotaDisi = true; this._olay('sapma', {}); }
+        }
+      }
+      // Talimat yok: varış adresine doğru en uygun yön (pusula gibi)
+      const hy = Math.atan2(this.hedef.y - S.gnss.y, this.hedef.x - S.gnss.x);
+      let en = null, enF = Infinity;
+      for (const e of uygun) {
+        let f = Math.abs(M.aciFark(e.aci, hy));
+        if (e.donus === 'geri') f += 2;
+        if (!yapilabilir(e)) f += 10;
+        if (f < enF) { enF = f; en = e; }
+      }
+      this.secim = en;
+    }
+
+    /* ---------- Şerit değiştirme ---------- */
+    _seritKarari(S, t, v, v0, aSimdi) {
+      if (S.serit.baglantida || S.serit.degisimde || this._yolBasi < this.uzunluk + 4) return null;
+      const K = S.kavsak;
+      let istek = null, zorunlu = false, sebep = '';
+      const sira = S.serit.sira, adet = S.serit.adet;
+      // 1) Manevra için şerit (talimattaki şerit rehberi ya da kavşakta görülen oklar)
+      const m = this._manevra(null);
+      const mKalan = m ? m.kalanOdo - this.odometre : Infinity;
+      if (this.hedefSira !== null && this.hedefSira !== sira) { istek = this.hedefSira > sira ? 'sol' : 'sag'; zorunlu = true; sebep = 'Dönüş şeridine geçiyor'; }
+      else if (m && m.seritler && m.seritler.length && !m.seritler.includes(sira)) {
+        const enYakin = m.seritler.reduce((b, x) => (Math.abs(x - sira) < Math.abs(b - sira) ? x : b), m.seritler[0]);
+        const fark = Math.abs(enYakin - sira);
+        if (mKalan < Math.max(120, 70 * fark + v * 9)) { istek = enYakin > sira ? 'sol' : 'sag'; zorunlu = true; sebep = 'Rota için şerit değiştiriyor'; }
+      }
+      // 2) Şerit bitiyor
+      if (!istek && S.serit.bitiyor && S.serit.solVar) { istek = 'sol'; zorunlu = true; sebep = 'Şerit bitiyor, birleşiyor'; }
+      // 3) Önde engel / kaza (kamera ya da merkez uyarısı)
+      if (!istek) {
+        let engel = S.engeller.find(e => e.sira === sira && e.mesafe < 140);
+        if (!engel && this.bagli && this.hk && this.hk.tehlikeler) engel = this.hk.tehlikeler.find(e => e.sira === sira && e.mesafe < 450);
+        if (engel) {
+          const bos = (s) => !S.engeller.some(e => e.sira === s && e.mesafe < engel.mesafe + 30);
+          if (S.serit.solVar && bos(sira + 1)) istek = 'sol'; else if (S.serit.sagVar && bos(sira - 1)) istek = 'sag';
+          if (istek) { zorunlu = true; sebep = engel.tip === 'kaza' ? 'Kazadan kaçınıyor' : 'Engelden kaçınıyor'; }
+        }
+      }
+      // 4) İsteğe bağlı (MOBIL): daha hızlı şerit / sağ şerit kuralı
+      if (!istek && t - this.sonSeritKarar > 2.0 && (!K || K.mesafe > 70) && mKalan > 250) {
+        const kazanc = (y) => {
+          if (!y) return -Infinity;
+          const aYeni = y.on ? this._idm(v, y.on.hiz, y.on.mesafe, v0) : this._serbest(v, v0);
+          let ceza = 0;
+          if (y.arka) { const af = this._idm(y.arka.hiz, v, y.arka.mesafe, y.arka.hiz + 5); if (af < 0) ceza = -af * this.p.nezaket; }
+          return aYeni - Math.min(aSimdi, this._serbest(v, v0)) - ceza;
+        };
+        const tirSolYasak = this.tip === 'tir' && adet >= 3 && sira + 1 >= adet - 1;
+        const kSol = S.serit.solVar && !tirSolYasak ? kazanc(S.sol) - 0.25 : -Infinity;
+        const kSag = S.serit.sagVar ? kazanc(S.sag) + (this.tip === 'tir' ? 0.4 : 0.15) - 0.25 : -Infinity;
+        if (kSol > 0.1 && kSol >= kSag) { istek = 'sol'; sebep = 'Sollamak için şerit değiştiriyor'; }
+        else if (kSag > 0.1) { istek = 'sag'; sebep = 'Sağ şeride dönüyor'; }
+        if (!istek) this.sonSeritKarar = t;
+      }
+      if (istek && K && K.tip !== 'giris' && K.mesafe < v * this.spec.seritDegistirmeSn + 15) {
+        // kavşağa yetişmez: vazgeç, rotayı yeniden iste
+        if (zorunlu && !S.serit.bitiyor && sebep.startsWith('Rota') || sebep.startsWith('Dönüş')) { this.hedefSira = null; if (!this.rotaDisi) { this.rotaDisi = true; this._olay('sapma', {}); } }
+        if (!S.serit.bitiyor) istek = null;
+      }
+      if (!istek) { if (this.sinyal && this._seritSinyali) { this.sinyal = null; this._seritSinyali = false; } return null; }
+
+      // Güvenlik kontrolü
+      const y = istek === 'sol' ? S.sol : S.sag;
+      if (!y) return null;
+      const bGuv = (zorunlu ? 3.0 : 1.5) * (this.tip === 'tir' ? 0.7 : 1);
+      let guvenli = true;
+      if (y.on && (y.on.mesafe < this.p.s0 || this._idm(v, y.on.hiz, y.on.mesafe, v0) < -bGuv)) guvenli = false;
+      if (y.arka && (y.arka.mesafe < 1.5 || this._idm(y.arka.hiz, v, y.arka.mesafe, y.arka.hiz + 5) < -bGuv)) guvenli = false;
+      // sinyal ver (insan bazen vermez)
+      if (this.sinyalKullan || !this.insan) { this.sinyal = istek; this._seritSinyali = true; }
+      if (!this._sinyalBas || this._sinyalYon !== istek) { this._sinyalBas = t; this._sinyalYon = istek; }
+      const bekle = this.insan ? 0.3 : 0.8;
+      if (guvenli && t - this._sinyalBas >= bekle) {
+        this.sonSeritKarar = t; this._sinyalBas = null;
+        return { serit: istek, neden: sebep };
+      }
+      if (!guvenli && zorunlu) {
+        // boşluk yarat: arkadaki yakınsa hafif hızlan, değilse yavaşla
+        if (y.arka && y.arka.mesafe < 6 && (!y.on || y.on.mesafe > 15)) return { neden: sebep + ' (boşluk arıyor)' };
+        return { ivme: Math.max(-1.2, -0.6), neden: sebep + ' (boşluk bekliyor)' };
+      }
+      return { neden: sebep };
+    }
+
+    _olay(tip, veri) { this.olaylar.push({ tip, ...veri }); }
+
+    /* ---------- Giden telemetri (merkeze ya da navigasyona) ---------- */
+    mesajlar(t, S) {
+      const cikti = [];
+      const per = this.bagli ? 1 / this.ayar.telemetriHz : 1.0;
+      if (t - this.sonTelemetri < per - 1e-6 && !(this.rotaDisi && !this.navIstendi)) return cikti;
+      this.sonTelemetri = t;
+      const K = S && S.kavsak;
+      const m = {
+        tip: 'tel', id: this.id, t, x: S.gnss.x, y: S.gnss.y, hiz: S.hiz, ivme: this.sonIvme, aci: S.aci,
+        sira: S.serit.sira, adet: S.serit.adet, baglantida: S.serit.baglantida, aracTip: this.tip,
+        uzunluk: this.uzunluk, hedef: this.hedef, kavsakMesafe: K && K.tip !== 'giris' ? K.mesafe : null,
+        niyet: this.secim ? { aci: this.secim.aci, donus: this.secim.donus } : null,
+        talep: this.rezervasyonModu && this.talep && (!this.rez || t - this.sonTalep > 1.0) ? this.talep : null,
+        rezVar: !!this.rez, rotaIste: this.rotaDisi && !this.navIstendi, olaylar: this.olaylar.splice(0),
+      };
+      if (m.rotaIste) this.navIstendi = true;
+      if (m.talep) this.sonTalep = t;
+      this.talep = null;
+      let bayt = 96 + m.olaylar.length * 24;
+      if (this.bagli && t - this.sonNesneRaporu >= 1.0 && S.nesneler) {
+        this.sonNesneRaporu = t;
+        m.nesneler = S.nesneler;
+        bayt += S.nesneler.length * 28;
+      }
+      if (this.bagli && S.engeller.length) {
+        m.engeller = S.engeller.map(e => ({ ...e, x: S.gnss.x + Math.cos(S.aci) * e.mesafe, y: S.gnss.y + Math.sin(S.aci) * e.mesafe }));
+        bayt += m.engeller.length * 28;
+      }
+      cikti.push({ kime: this.bagli ? 'merkez' : 'nav', mesaj: m, bayt });
+      return cikti;
+    }
+  }
+
+  function t_taze(hk, t) { return t - hk.t < 0.8; }
+
+  HS.AracBeyni = AracBeyni;
+})(typeof window !== 'undefined' ? window : globalThis);
