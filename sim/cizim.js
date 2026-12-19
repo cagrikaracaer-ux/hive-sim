@@ -86,7 +86,8 @@
         if (s.tip !== 'yol' || s.son.tip !== 'isik') continue;
         const d = D.isikDurumu(s).durum;
         s.cizgi.konum(s.uzunluk, p);
-        c.fillStyle = d === 'yesil' ? RENK.yesil : d === 'sari' ? RENK.sari : d === 'kirmizi' ? RENK.kirmizi : RENK.kapaliIsik;
+        const yanip = Math.floor(Date.now() / 450) % 2 === 0;
+        c.fillStyle = d === 'yesil' ? RENK.yesil : d === 'sari' ? RENK.sari : d === 'kirmizi' ? RENK.kirmizi : d === 'arizali' ? (yanip ? RENK.sari : '#4a3d10') : RENK.kapaliIsik;
         c.beginPath(); c.arc(p.x, p.y, Math.max(1.1, 2.2 / k), 0, 7); c.fill();
       }
       // DUR levhaları
@@ -117,13 +118,62 @@
         for (const a of D.araclar.values()) if (a.bagli) { c.moveTo(hm.x, hm.y); c.lineTo(a.x, a.y); }
         c.stroke();
       }
-      // Engeller
-      for (const e of D.engeller.values()) {
-        c.fillStyle = RENK.engel;
-        c.beginPath(); c.moveTo(e.x, e.y - 2.5); c.lineTo(e.x + 2.2, e.y + 1.8); c.lineTo(e.x - 2.2, e.y + 1.8); c.closePath(); c.fill();
-      }
+      // Engeller (elle konanlar ve olayların enkaz/arıza/çalışma alanları)
+      for (const e of D.engeller.values()) this._engel(e, k);
       // Araçlar
       for (const a of D.araclar.values()) this._arac(a, k);
+      // Aktif olayların işaretleri
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      for (const o of D.olaylar.aktifler()) {
+        if (o.x === undefined) continue;
+        const T = HS.OLAY_TIPLERI[o.tip];
+        c.font = `${16 / k}px sans-serif`;
+        c.fillText(T.ikon, o.x, o.y - 14 / k);
+        const kalan = Math.max(0, o.bas + o.sure - D.t);
+        c.font = `bold ${11 / k}px sans-serif`; c.fillStyle = '#ffd27a';
+        c.fillText(`${Math.floor(kalan / 60)}:${String(Math.floor(kalan % 60)).padStart(2, '0')}`, o.x, o.y - 28 / k);
+        c.fillStyle = RENK.yazi;
+      }
+      c.textBaseline = 'alphabetic';
+      // Hava: ekranın üstüne renk tülü ve yazı
+      if (D.hava) {
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.fillStyle = D.hava.tip === 'sis' ? 'rgba(205,210,220,0.20)' : 'rgba(70,110,170,0.14)';
+        c.fillRect(0, 0, this.tuval.width, this.tuval.height);
+        const dpr = window.devicePixelRatio || 1;
+        c.font = `bold ${14 * dpr}px sans-serif`; c.fillStyle = '#e8eef7'; c.textAlign = 'right';
+        c.fillText(D.hava.tip === 'sis' ? '🌫 Sis: kameralar %60 kısa görüyor' : '🌧 Yağmur: yol kaygan', this.tuval.width - 14 * dpr, 24 * dpr);
+      }
+    }
+
+    _engel(e, k) {
+      const c = this.c;
+      if (!e.olayTip) {
+        c.fillStyle = RENK.engel;
+        c.beginPath(); c.moveTo(e.x, e.y - 2.5); c.lineTo(e.x + 2.2, e.y + 1.8); c.lineTo(e.x - 2.2, e.y + 1.8); c.closePath(); c.fill();
+        return;
+      }
+      c.save(); c.translate(e.x, e.y); c.rotate(e.aci);
+      const L = e.uzunluk, W = e.genislik;
+      const buyut = k < 1.2 ? Math.min(4, 1.5 / k) : 1;
+      if (e.olayTip === 'calisma') {
+        if (buyut > 1) c.scale(1, buyut * 0.7);
+        c.fillStyle = '#ff9f1a'; c.fillRect(-L / 2, -W / 2, L, W);
+        c.fillStyle = '#ffffff'; for (let x = -L / 2; x < L / 2; x += 6) c.fillRect(x, -W / 2, 2, W);
+      } else {
+        if (buyut > 1) c.scale(buyut, buyut * 0.8);
+        if (e.olayTip === 'kaza') {
+          c.fillStyle = RENK.kaza;
+          c.fillRect(-L / 2, -W / 2, L * 0.46, W);
+          c.save(); c.translate(L * 0.12, 0); c.rotate(0.55); c.fillRect(0, -W / 2, L * 0.46, W); c.restore();
+          c.strokeStyle = '#fff'; c.lineWidth = 0.4;
+          c.beginPath(); c.moveTo(-L / 2, -W / 2); c.lineTo(-L / 2 + L * 0.46, W / 2); c.moveTo(-L / 2 + L * 0.46, -W / 2); c.lineTo(-L / 2, W / 2); c.stroke();
+        } else {
+          c.fillStyle = '#c98a3a'; c.fillRect(-L / 2, -W / 2, L, W);
+          if (Math.floor(Date.now() / 400) % 2) { c.fillStyle = '#ffcc00'; c.fillRect(L / 2 - 0.7, -W / 2, 0.7, 0.7); c.fillRect(L / 2 - 0.7, W / 2 - 0.7, 0.7, 0.7); c.fillRect(-L / 2, -W / 2, 0.7, 0.7); c.fillRect(-L / 2, W / 2 - 0.7, 0.7, 0.7); }
+        }
+      }
+      c.restore();
     }
 
     _arac(a, k) {

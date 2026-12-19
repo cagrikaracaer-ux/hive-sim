@@ -4,8 +4,8 @@ const path = require('path');
 const vm = require('vm');
 const kok = path.join(__dirname, '..');
 const DOSYALAR = [
-  'sim/temel.js', 'ayarlar.js', 'harita/sehir.js', 'araclar/otomobil.js', 'araclar/tir.js',
-  'sim/yol-agi.js', 'sim/ag.js', 'sim/algilama.js', 'araclar/arac.js',
+  'sim/temel.js', 'ayarlar.js', 'harita/sehir.js', 'olaylar.js', 'araclar/otomobil.js', 'araclar/tir.js',
+  'sim/yol-agi.js', 'sim/harita-uretici.js', 'sim/olaylar.js', 'sim/ag.js', 'sim/algilama.js', 'araclar/arac.js',
   'merkez/rota.js', 'merkez/kavsak-yonetimi.js', 'merkez/merkez.js',
   'sim/olcum.js', 'sim/dunya.js', 'sim/karsilastirma.js',
 ];

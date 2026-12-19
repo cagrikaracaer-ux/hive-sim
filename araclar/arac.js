@@ -32,6 +32,7 @@
         sinyal: S.sinyalKullanimi === undefined ? 1 : S.sinyalKullanimi,
         dikkatOran: (S.dikkatsizlikSaatte || 0) / 3600, dikkatSn: S.dikkatsizlikSn || 0,
       };
+      this.p.b0 = this.p.b; this.p.a0 = this.p.a;
       this.insan = this.surucu === 'insan';
       this.uzunluk = o.spec.uzunluk;
       this.hizLimiti = 50 / 3.6;            // levha okunana dek şehir içi varsayımı
@@ -147,6 +148,14 @@
         v0 = Math.min(v0, vd);
       }
       if (this.hk && this.hk.tavsiyeHiz && this.bagli) v0 = Math.min(v0, Math.max(this.hk.tavsiyeHiz, 3));
+      if (S.hava) {
+        v0 *= this.insan ? S.hava.insanHiz : S.hava.otonomHiz;
+        if (!this.insan) {
+          // görebildiği mesafede durabileceği hız (hive araçları merkezden görüş ötesini de alır)
+          const R = this.menzil * S.hava.menzil * (this.bagli ? 1.6 : 1);
+          v0 = Math.min(v0, Math.sqrt(2 * this.p.b * Math.max(5, R - 8)));
+        }
+      }
       return Math.max(v0, 1);
     }
 
@@ -163,12 +172,16 @@
         }
         if (t < this.dikkatsizBitis) { this.durum = 'Dikkati dağıldı'; return { ivme: this._gecikme(t, this.sonIvme), serit: null, cikis: this.secim ? this.secim.id : null, sinyal: this.sinyal }; }
       }
+      // Hava: kaygan yolda fren ve ivme zayıflar
+      const hv = S.hava;
+      this.p.b = this.p.b0 * (hv ? hv.surtunme : 1);
+      this.p.a = this.p.a0 * (hv && hv.tip === 'yagmur' ? 0.85 : 1);
       if (S.levha) {
         let h = S.levha.hiz;
         if (this.tip === 'tir' && S.levha.tirHiz) h = Math.min(h, S.levha.tirHiz);
         this.hizLimiti = h;
       }
-      if (!S.serit.baglantida && this._oncekiBaglantida) { this.saridaGecti = false; this.durduBurada = false; this.rez = null; this.secim = null; this.hedefSira = null; this.sinyalKullan = this.r() < this.p.sinyal; }
+      if (!S.serit.baglantida && this._oncekiBaglantida) { this._isikBildirildi = false; this.saridaGecti = false; this.durduBurada = false; this.rez = null; this.secim = null; this.hedefSira = null; this.sinyalKullan = this.r() < this.p.sinyal; }
       this._oncekiBaglantida = S.serit.baglantida;
       this._yolBasi = S.serit.yolBasi;
 
@@ -261,6 +274,9 @@
       if (!K) { this.secim = null; return sonuc; }
       if (K.tip === 'giris') { this.secim = null; this.sinyal = null; sonuc.neden = 'Çıkışa gidiyor'; return sonuc; }
       this.sonGorulenKavsakMesafe = K.mesafe;
+      // Sönmüş ışık: kavşak dört yönlü DUR gibi işler; hive aracı merkeze bildirir
+      const tip = K.tip === 'isik' && K.isik === 'arizali' ? 'dur' : K.tip;
+      if (tip !== K.tip && !this._isikBildirildi) { this._isikBildirildi = true; this._olay('isikArizasi', { mesafe: K.mesafe }); }
 
       this._cikisSec(S, t);
       const sec = this.secim;
@@ -278,8 +294,8 @@
 
       if (!sec) {
         if (this.hedefSira === null) durAt('Yol arıyor'); else neden = 'Dönüş şeridine geçmeye çalışıyor';
-        if (K.tip === 'isik' && ((K.isik === 'kirmizi' && (acilDurabilir || v < 3)) || (K.isik === 'sari' && durabilir))) durAt('Kırmızı ışık');
-        if (K.tip === 'dur' && !this.durduBurada) durAt('DUR levhası');
+        if (tip === 'isik' && ((K.isik === 'kirmizi' && (acilDurabilir || v < 3)) || (K.isik === 'sari' && durabilir))) durAt('Kırmızı ışık');
+        if (tip === 'dur' && !this.durduBurada) durAt('DUR levhası');
       }
       else if (this.rezervasyonModu) {
         this.talep = { mesafe: K.mesafe, aci: sec.aci };
@@ -297,7 +313,7 @@
           const c = this._catisma(S, v, sec, true);
           if (c) durAt(c);
         }
-      } else if (K.tip === 'isik') {
+      } else if (tip === 'isik') {
         if (K.isik === 'kirmizi') { if ((acilDurabilir && !this.saridaGecti) || v < 3) durAt('Kırmızı ışık'); else if (this.saridaGecti) neden = 'Sarıda geçiyor'; }
         else if (K.isik === 'sari') { if (durabilir && !this.saridaGecti) durAt('Sarı ışık: duruyor'); else this.saridaGecti = true; }
         else this.saridaGecti = false;
@@ -306,14 +322,14 @@
           if (c && acilDurabilir) durAt(c);
           if (this.bagli && this.hk && this.hk.isikTavsiye) neden = neden || 'Yeşil dalga hızında';
         }
-      } else if (K.tip === 'dur') {
+      } else if (tip === 'dur') {
         const durdu = v < (this.insan && this.r() < 0.2 ? 1.5 : 0.3) && K.mesafe < 4;
         if (!this.durduBurada && durdu) { this.durduBurada = true; this.durmaZamani = t; }
         if (!this.durduBurada) durAt('DUR levhası');
         else {
           const bekleme = t - this.durmaZamani;
           const once = S.durBekleyenler.some(b => b.durmaZamani < this.durmaZamani - 0.4);
-          if (once && bekleme < 7) durAt('DUR: sırasını bekliyor');
+          if (once && bekleme < 7) durAt(tip !== K.tip ? 'Işık arızalı: sırasını bekliyor' : 'DUR: sırasını bekliyor');
           else { const c = this._catisma(S, v, sec, false, true); if (c) durAt(c); }
         }
       } else {

@@ -2,9 +2,11 @@
 
 Ortak bir merkez bilgisayara bağlı ("hive mind") otonom araçların, bugünkü merkezsiz otonom araçlardan ve insan sürücülerden daha verimli ve daha güvenli olup olmadığını sınamak için kurulmuş bir simülasyon. Kurulum ve sunucu gerekmez. Dosyalar bir web sitesine yüklendiği anda çalışır.
 
-## Bilgisayarında denemek
+## Denemek
 
-`index.html` dosyasına çift tıkla. İnternet bağlantısı gerekmez.
+- İnternette: **https://cagrikaracaer-ux.github.io/hive-sim/**
+- Bilgisayarında: `index.html` dosyasına çift tıkla. İnternet bağlantısı gerekmez.
+- Belirli bir şehri paylaşmak için adrese tohum ekle: `.../hive-sim/?harita=777&tohum=42`
 
 - Sürükle: haritayı kaydır. Tekerlek ya da iki parmak: yakınlaştır.
 - Bir araca dokun: kamerasının gördüklerini (yeşil çizgiler), algılama menzilini, merkezdeki rotasını (mavi) ve merkezin onu GPS'ten nereye oturttuğunu (pembe nokta) gösterir. Sağdaki panel aracın o anki kararını ve sebebini yazar.
@@ -32,6 +34,9 @@ Araç kendi GPS'ini bilir (±2,5 m hatalı). Merkez bu gürültülü konumu hari
 |---|---|---|
 | `harita/sehir.js` | Harita: düğümler, yollar, şerit sayıları, hız sınırları, ışıklar, binalar | Evet |
 | `ayarlar.js` | Açılış ayarları: mod, trafik talebi, tır oranı, ağ gecikmesi, GPS hatası | Evet |
+| `olaylar.js` | Açılışta uygulanacak olay planı (kaza, arıza, sis…) ve rastgele olay seçeneği | Evet |
+| `sim/harita-uretici.js` | Tohumdan şehir üreten kod | Hayır |
+| `sim/olaylar.js` | Olayların nasıl işlediği | İstersen |
 | `araclar/otomobil.js` | Tesla benzeri otomobil: boyut, fren, kamera menzili, üç sürücü profili | Evet |
 | `araclar/tir.js` | Tır: ayrı hız sınırı (85 km/s), yavaş ivme, havalı fren gecikmesi, yüksek kabin, konvoy | Evet |
 | `araclar/arac.js` | Araç beyni: takip, şerit değiştirme, kavşak, ışık, DUR, rezervasyon takibi | İstersen |
@@ -61,13 +66,45 @@ Her dosyanın başında Türkçe açıklama var. Bir dosyayı değiştirince say
 
 Binalar `[x1, y1, x2, y2]` dikdörtgendir ve kameraların görüşünü keser. Kavşak köşesindeki bina, çapraz gelen aracın geç görülmesine yol açar. Hive'ın kavşaklarda fark yarattığı yer burasıdır.
 
-## Ekrandan müdahale
+## Harita tohumu
+
+Panelin en üstünde **Şehir: Tohumla üretilen** seç, bir sayı yaz ya da 🎲'a bas. Her sayı başka bir şehir verir: 4-7 kolon, 3-4 sıra eğik ızgara, bir ya da iki ana cadde, DUR levhalı mahalle, liman kapıları, varsa otoyol ve köprülü rampaları, varsa kıvrımlı sahil yolu, AVM otoparkı ve binalar. Aynı sayı her zaman aynı şehri verir. Bütün kapılar arasında yol olduğu, üretimde denetlenir.
+
+İki tohum ayrıdır:
+- **Harita tohumu** şehri belirler.
+- **Trafik tohumu** araçların ne zaman nereden çıkıp nereye gideceğini belirler.
+
+Hive'ın üstünlüğü tek bir haritaya özgü mü, diye bakmak için aynı karşılaştırmayı birkaç harita tohumunda koştur.
+
+## Olaylar
+
+Panelde **➕ Olay ekle** ya da alttaki **➕ Olay** düğmesi:
+
+| Olay | Ne olur | Yer |
+|---|---|---|
+| 💥 Kaza | İki araçlık enkaz; 1, 2 ya da tüm şeritleri kapatır | Haritada dokun ya da rastgele |
+| 🛻 Araç arızası | Bir şeritte duran araç | Şerit |
+| 🚧 Yol çalışması | Bir şeridin 60 metresi kapanır | Şerit |
+| ⛔ Yol kapatma | Yol iki yönde kapanır | Yol |
+| 🚦 Işık arızası | Işıklar söner; araçlar kavşağı dört yönlü DUR gibi geçer | Işıklı kavşak |
+| 📈 Trafik yoğunluğu | Seçilen kapıdan saatte ek araç (örn. liman vardiyası, sadece tır) ya da tüm şehirde talep katı | Kapı ya da tüm şehir |
+| 🌧 Yağmur | Fren %30 zayıflar, kameralar %20 kısa görür | Tüm şehir |
+| 🌫 Sis | Kameralar %60 kısa görür; otonom araçlar görebildiği mesafede durabileceği hıza iner | Tüm şehir |
+| 📡 Ağ kesintisi | Merkezle bağlantı kopar (değer = paket kaybı %) | Tüm şehir |
+
+"Ne zaman" ile hemen ya da birkaç dakika sonra başlatabilirsin. **🎲 Üret** önümüzdeki 30 dakikaya rastgele bir plan ekler. Olaylar plana yazılır. **Yeniden başlat** planı baştan oynatır. Karşılaştırma testi de aynı olayları her senaryoda aynı dakikada uygular. Böylece "kaza olunca hive mi daha iyi toparlıyor" sorusu adilce ölçülür.
+
+Araçlar olayı haritadan bilmez. Kamerasıyla görür ya da hive merkezinden duyar. Merkez de olayı ancak bir araç görüp bildirince öğrenir: haritada mor halka merkezin bildiği tehlikeleri gösterir. Panelde merkezin öğrendiği tehlike, kapalı yol ve sönük ışık sayısı yazar.
+
+Açılışta hep aynı olaylar olsun istiyorsan `olaylar.js` dosyasına yaz (örnekler dosyanın içinde).
+
+## Ekrandan anlık müdahale
 
 | Araç | Ne olur |
 |---|---|
 | ⚠ Engel | Tıkladığın şeride engel koyar. Engele tekrar dokununca kalkar. Araçlar ancak görünce fark eder. İlk gören hive aracı merkeze bildirir, merkez arkadakileri önceden uyarır |
 | ⛔ Yol kapat/aç | Yolu iki yönde kapatır. Merkez bunu bilmez; bir araç kapalı girişi görüp bildirince herkesin rotasını değiştirir |
-| 💥 Kaza | Seçtiğin aracı arızalı ya da kazalı yapar (şeridi tıkar) |
+| 💥 Araca kaza | Dokunduğun aracı kazalı yapar (şeridi tıkar) |
 | 📡 Ağı kes | Bütün paketleri düşürür. Hive araçları merkezsiz kalınca nasıl davranıyor, buradan görülür |
 
 ## Modlar ve karşılaştırma
@@ -110,4 +147,5 @@ Node.js ile, tarayıcı olmadan:
 ```
 node test/t1_temel.js hive 300 rezervasyon     # 5 dakika koştur, özet bas
 node test/t2_karsilastirma.js 10 42             # 5 senaryo, 10 dakika ölçüm, tohum 42
+node test/t3_harita_olay.js 6 240               # 6 üretilmiş şehir, rastgele olaylarla 4'er dakika
 ```

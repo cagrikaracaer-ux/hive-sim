@@ -49,6 +49,18 @@
   table.karsi th { color: #b9c3d3; font-weight: 600; vertical-align: bottom; }
   td.eniyi { color: #33d17a; font-weight: 700; }
   #kYorum li { margin: 3px 0; }
+  .kutu.kucuk { width: min(460px, 96vw); }
+  .satir { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #olayListe { margin: 6px 0; }
+  #olayListe .olay { display: flex; gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid #22262d; font-size: 12.5px; }
+  #olayListe .olay .ad { flex: 1; min-width: 0; }
+  #olayListe .olay .zaman { color: #9fb2c8; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #olayListe .olay.aktif { color: #ffd27a; }
+  #olayListe .olay.bitti { color: #6b7385; }
+  #olayListe .olay button { padding: 1px 7px; }
+  #secimIpucu { position: fixed; left: 50%; top: 54px; transform: translateX(-50%); z-index: 30; background: #3b2f5c; border: 1px solid #b388ff; border-radius: 8px; padding: 8px 10px; }
+  #secimIpucu[hidden] { display: none; }
+  .form input[type=number] { width: 90px; }
   @media (max-width: 820px) {
     #tuval { width: 100%; }
     #panel { width: 100%; height: 55%; top: auto; bottom: 0; transform: translateY(100%); transition: transform .25s; border-left: 0; border-top: 1px solid #2a2f38; }
@@ -94,12 +106,19 @@
     <button data-arac="incele" class="secili">🔍 İncele</button>
     <button data-arac="engel">⚠ Engel koy/kaldır</button>
     <button data-arac="kapat">⛔ Yol kapat/aç</button>
-    <button data-arac="kaza">💥 Kaza yap</button>
+    <button id="olayHizli" type="button">➕ Olay</button>
+    <button data-arac="kaza">💥 Araca kaza</button>
     <button id="agKes">📡 Ağı kes</button>
     <button id="baglantilar">Merkez bağlantıları</button>
     <button id="sigdir">⤢ Sığdır</button>
   </div>
   <aside id="panel">
+    <h3>Harita</h3>
+    <div class="form">
+      <label>Şehir <select id="fHarita"><option value="dosya">Elle çizilmiş (harita/sehir.js)</option><option value="uret">Tohumla üretilen</option></select></label>
+      <label class="sadeceUret">Harita tohumu <span class="satir"><input type="number" id="fHaritaTohum" min="1" max="999999"> <button id="zar" type="button" title="Rastgele şehir">🎲</button></span></label>
+      <div id="haritaOzet" class="soluk"></div>
+    </div>
     <h3>Senaryo</h3>
     <div class="form">
       <label>Mod <select id="fMod"><option value="hive">Hive (merkeze bağlı)</option><option value="bagimsiz">Bağımsız otonom (merkezsiz)</option><option value="insan">İnsan sürücü</option></select></label>
@@ -111,8 +130,15 @@
       <label>Tır oranı <span><input type="range" id="fTir" min="0" max="40" step="1"> <span id="fTirD"></span></span></label>
       <label class="sadeceHive">Ağ gecikmesi <span><input type="range" id="fGecikme" min="5" max="400" step="5"> <span id="fGecikmeD"></span></span></label>
       <label class="sadeceHive">Paket kaybı <span><input type="range" id="fKayip" min="0" max="40" step="1"> <span id="fKayipD"></span></span></label>
-      <label>Tohum (aynı tohum = aynı trafik) <input type="number" id="fTohum" min="1" max="999999"></label>
+      <label>Trafik tohumu (aynı = aynı trafik) <input type="number" id="fTohum" min="1" max="999999"></label>
       <button id="uygula" style="width:100%;margin-top:4px">Uygula ve yeniden başlat</button>
+    </div>
+    <h3>Olaylar</h3>
+    <div class="form">
+      <button id="olayEkleBtn" type="button" style="width:100%">➕ Olay ekle (kaza, arıza, sis…)</button>
+      <label>Rastgele plan <span class="satir"><select id="fRastSiklik"><option value="az">Az</option><option value="orta" selected>Orta</option><option value="cok">Çok</option></select> <button id="rastUret" type="button">🎲 Üret</button></span></label>
+      <div id="olayListe"></div>
+      <div class="satir" style="justify-content:space-between"><span class="soluk" style="font-size:12px">Plan, yeniden başlatınca ve karşılaştırmada baştan oynar.</span><button id="planTemizle" type="button">Temizle</button></div>
     </div>
     <h3>Seçili araç</h3>
     <div id="aracBilgi">Haritada bir araca dokun.</div>
@@ -120,7 +146,7 @@
     <table id="olcum"></table>
     <h3>Hive merkez bilgisayarı</h3>
     <table id="merkezTablo"></table>
-    <h3>Olaylar</h3>
+    <h3>Günlük</h3>
     <div id="gunluk"></div>
   </aside>
 </main>
@@ -132,7 +158,8 @@
     <div id="kSenaryolar"></div>
     <div class="form" style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
       <label>Ölçüm süresi <select id="kSure"><option value="5">5 dk</option><option value="10" selected>10 dk</option><option value="15">15 dk</option><option value="30">30 dk</option></select></label>
-      <label>Tohum <input type="number" id="kTohum" value="42" min="1"></label>
+      <label>Trafik tohumu <input type="number" id="kTohum" value="42" min="1"></label>
+      <label><input type="checkbox" id="kOlay" checked> Olay planını her senaryoda uygula</label>
       <button id="kBaslat">Başlat</button>
       <button id="kIndir">CSV indir</button>
       <button id="kKopyala">Tabloyu kopyala</button>
@@ -145,23 +172,48 @@
   </div>
 </div>
 
-<script src="sim/temel.js?v=1.0.0"></script>
-<script src="ayarlar.js?v=1.0.0"></script>
-<script src="harita/sehir.js?v=1.0.0"></script>
-<script src="araclar/otomobil.js?v=1.0.0"></script>
-<script src="araclar/tir.js?v=1.0.0"></script>
-<script src="araclar/arac.js?v=1.0.0"></script>
-<script src="sim/yol-agi.js?v=1.0.0"></script>
-<script src="sim/ag.js?v=1.0.0"></script>
-<script src="sim/algilama.js?v=1.0.0"></script>
-<script src="merkez/rota.js?v=1.0.0"></script>
-<script src="merkez/kavsak-yonetimi.js?v=1.0.0"></script>
-<script src="merkez/merkez.js?v=1.0.0"></script>
-<script src="sim/olcum.js?v=1.0.0"></script>
-<script src="sim/dunya.js?v=1.0.0"></script>
-<script src="sim/karsilastirma.js?v=1.0.0"></script>
-<script src="sim/cizim.js?v=1.0.0"></script>
-<script src="sim/arayuz.js?v=1.0.0"></script>
+<div id="olayKutu" class="modal" hidden>
+  <div class="kutu kucuk">
+    <h2>Olay ekle</h2>
+    <div class="form">
+      <label>Olay <select id="oTip"></select></label>
+      <div id="oAciklama" class="soluk" style="margin:-2px 0 6px"></div>
+      <label>Ne zaman <select id="oZaman"><option value="0">Şimdi</option><option value="1">1 dk sonra</option><option value="2">2 dk sonra</option><option value="3">3 dk sonra</option><option value="5">5 dk sonra</option><option value="10">10 dk sonra</option></select></label>
+      <label>Süre (dakika) <input type="number" id="oSure" min="0.5" max="180" step="0.5"></label>
+      <div id="oYerSatir">
+        <label>Yer <span id="oYer" class="soluk">Seçilmedi</span></label>
+        <div class="satir"><button id="oYerSec" type="button">📍 Haritada seç</button><button id="oYerRast" type="button">🎲 Rastgele yer</button></div>
+      </div>
+      <label id="oSeritSatir">Kapanan şerit <select id="oSerit"><option value="bir">Tek şerit</option><option value="iki">İki şerit</option><option value="hepsi">Tüm şeritler</option></select></label>
+      <label id="oDegerSatir"><span id="oDegerAd">Değer</span> <input type="number" id="oDeger"></label>
+      <label id="oTirSatir">Gelenler tır olsun <input type="checkbox" id="oTir"></label>
+      <div id="oUyari" class="soluk" style="color:#f6c343"></div>
+      <div class="satir" style="margin-top:10px"><button id="oEkle" type="button">Ekle</button><button id="oIptal" type="button">Vazgeç</button></div>
+    </div>
+  </div>
+</div>
+<div id="secimIpucu" hidden>📍 Olayın yerini seçmek için haritaya dokun <button id="secimIptal" type="button">Vazgeç</button></div>
+
+<script src="sim/temel.js?v=1.1.0"></script>
+<script src="ayarlar.js?v=1.1.0"></script>
+<script src="harita/sehir.js?v=1.1.0"></script>
+<script src="olaylar.js?v=1.1.0"></script>
+<script src="araclar/otomobil.js?v=1.1.0"></script>
+<script src="araclar/tir.js?v=1.1.0"></script>
+<script src="araclar/arac.js?v=1.1.0"></script>
+<script src="sim/yol-agi.js?v=1.1.0"></script>
+<script src="sim/harita-uretici.js?v=1.1.0"></script>
+<script src="sim/olaylar.js?v=1.1.0"></script>
+<script src="sim/ag.js?v=1.1.0"></script>
+<script src="sim/algilama.js?v=1.1.0"></script>
+<script src="merkez/rota.js?v=1.1.0"></script>
+<script src="merkez/kavsak-yonetimi.js?v=1.1.0"></script>
+<script src="merkez/merkez.js?v=1.1.0"></script>
+<script src="sim/olcum.js?v=1.1.0"></script>
+<script src="sim/dunya.js?v=1.1.0"></script>
+<script src="sim/karsilastirma.js?v=1.1.0"></script>
+<script src="sim/cizim.js?v=1.1.0"></script>
+<script src="sim/arayuz.js?v=1.1.0"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>

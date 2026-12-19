@@ -22,10 +22,22 @@
   }
   HS.seritBitiyorMu = bitiyorMu;
 
+  // Yaklaşan aracın çatışma noktasına varış süresi: duruyorsa hızlanarak gelir (yeşil yanınca kalkar)
+  function varisTahmini(d, v, tip, vmax) {
+    if (d <= 0) return 0;
+    const a = tip === 'tir' ? 0.6 : 1.8, vm = Math.max(Math.min(vmax || 14, 16), v);
+    if (v >= vm) return d / Math.max(v, 0.5);
+    const tH = (vm - v) / a, sH = (v + vm) / 2 * tH;
+    if (sH >= d) return (-v + Math.sqrt(v * v + 2 * a * d)) / a;
+    return tH + (d - sH) / vm;
+  }
+  HS.varisTahmini = varisTahmini;
+
   HS.algila = function (D, a) {
     const t = D.t, r = D.r, ag = D.ag;
     const P = a.algiProfil;
-    const menzil = P.menzil;
+    const hv = D.hava;
+    const menzil = P.menzil * (hv ? hv.menzil : 1);
     const insan = a.surucu === 'insan';
     const yuksek = !!a.spec.yuksekKabin;
 
@@ -48,7 +60,7 @@
         const ayna = ab >= Math.PI - (P.aynaAcisi * Math.PI / 360) && d <= P.arkaMenzil;
         const yakin = d < 4;                      // yanındaki aracı hisseder
         if (!on && !ayna && !yakin) continue;     // kör nokta
-      } else if (ab > Math.PI / 2 && d > P.arkaMenzil) continue;
+      } else if (ab > Math.PI / 2 && d > P.arkaMenzil * (hv ? hv.menzil : 1)) continue;
       liste.push({ n, d, b, yon });
     }
     liste.sort((p, q) => p.d - q.d);
@@ -106,7 +118,7 @@
         kopruUstu: a.kat === 1,
       },
       levha: null, kavsak: null, onde: null, sol: null, sag: null, engeller: [], catisanlar: [],
-      durBekleyenler: [], kaynasanlar: [], gorunenSay: gor.size, gizliSay,
+      durBekleyenler: [], kaynasanlar: [], gorunenSay: gor.size, gizliSay, hava: hv,
     };
     if (L.tip === 'yol' && a._levhaKol !== L.kol && a.s < 200) {
       if (r() < P.levhaOkuma) {
@@ -142,30 +154,29 @@
     if (L.tip === 'yol' && a.secilen) { yol.push({ l: a.secilen, bas: -Infinity, ofset: ofs }); ofs += a.secilen.uzunluk; son = a.secilen; }
     if (son.tip === 'baglanti' && ofs < menzil) yol.push({ l: son.cikis, bas: -Infinity, ofset: ofs });
     let onde = null;
+    const oneAday = (n, bos) => { if (!onde || bos < onde.mesafe) onde = olc(n, bos); };
+    // a) kendi yolum: şerit → seçilen bağlantı → çıkış şeridi (ilk görülen araç)
     for (const p of yol) {
       const lst = D.listeler.get(p.l);
+      let bulundu = false;
       if (lst) for (const n of lst) {
         if (n === a || n.s <= p.bas + 0.01) continue;
         const bos = p.ofset + n.s - n.uzunluk;
         if (bos > menzil) break;
         if (!gorunur(n)) continue;
-        onde = olc(n, bos); break;
+        oneAday(n, bos); bulundu = true; break;
       }
-      if (onde) break;
-      // Aynı şeritten başka yöne dönen ama arkası henüz ayrılmamış araçlar (kavşak girişi ortak)
-      if ((p.l === L && L.tip === 'yol') || (p.l === a.secilen)) {
-        const kaynak = L.tip === 'yol' ? L : null;
-        if (kaynak) for (const c of kaynak.cikislar) {
-          if (c === a.secilen) continue;
-          const cl = D.listeler.get(c);
-          const ayr = a.secilen && a.secilen.ayrilma ? (a.secilen.ayrilma.get(c) || 8) : 8;
-          if (cl) for (const n of cl) if (n.s - n.uzunluk < ayr && gorunur(n)) {
-            const bos = kalan + n.s - n.uzunluk;
-            if (bos > -1 && (!onde || bos < onde.mesafe)) onde = olc(n, bos);
-          }
-        }
+      if (bulundu) break;
+    }
+    // b) aynı şeritten başka yöne dönen ama arkası henüz ayrılmamış araçlar (kavşak girişi ortak)
+    if (L.tip === 'yol') for (const c of L.cikislar) {
+      if (c === a.secilen) continue;
+      const cl = D.listeler.get(c);
+      const ayr = a.secilen && a.secilen.ayrilma ? (a.secilen.ayrilma.get(c) || 8) : 8;
+      if (cl) for (const n of cl) if (n.s - n.uzunluk < ayr && gorunur(n)) {
+        const bos = kalan + n.s - n.uzunluk;
+        if (bos > -1) oneAday(n, bos);
       }
-      if (onde) break;
     }
     // Kavşak içi bağlantıdaysam kardeş bağlantıların başındaki araçlar
     if (L.tip === 'baglanti' && L.ayrilma) {
@@ -232,7 +243,7 @@
           if (!(n.sabit || n.kaza) || n.s <= sL) continue;
           if (!gorunur(n)) continue;
           const bos = n.s - n.uzunluk - sL;
-          if (bos < menzil) sahne.engeller.push({ sira: l.sira, mesafe: bos + gor.get(n.id).eD, tip: n.sabit ? 'engel' : 'kaza', id: n.id });
+          if (bos < menzil) sahne.engeller.push({ sira: l.sira, mesafe: bos + gor.get(n.id).eD, tip: n.olayTip || (n.sabit ? 'engel' : 'kaza'), id: n.id });
         }
       }
     }
@@ -276,7 +287,7 @@
             const v = Math.max(0, n.hiz + m.eV);
             const durdu = v < 0.5 && (Lg.uzunluk - n.s) < 6;
             sahne.catisanlar.push({
-              id: n.id, kutuda: false, varis: dist / Math.max(v, 0.3), cikis: (dist + n.uzunluk + 1) / Math.max(v, 0.3),
+              id: n.id, kutuda: false, varis: varisTahmini(dist, v, n.tip, c2.hiz), cikis: varisTahmini(dist + n.uzunluk + 1, v, n.tip, c2.hiz),
               oncelik: c2.oncelik, hiz: v, durdu, durmaZamani: n.durmaBaslangic, isik: isik2,
               benimS: k.s, benimMesafe: benimKalan + k.s, tip: k.tip, mesafe: dist,
             });
@@ -285,7 +296,7 @@
       }
       // DUR kavşağı: diğer yaklaşımlarda çizgide bekleyenler
       const d = c.dugum;
-      if (d.tip === 'dur') {
+      if (d.tip === 'dur' || (d.tip === 'isik' && D.isikArizali.has(d.id))) {
         for (const kol of d.gelen) {
           if (kol === L.kol || kol === (c.giris && c.giris.kol)) continue;
           for (const l of kol.seritler) {

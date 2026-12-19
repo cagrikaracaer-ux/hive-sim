@@ -33,22 +33,29 @@
       this.gunluk = [];              // olay günlüğü (ekran için)
       this.sonSeri = 0;
       this.sonrakiDogum = this.r.ustel(A.talep / 3600);
+      // Olaylar: kaza, arıza, yol çalışması, ışık arızası, yoğunluk, hava, ağ kesintisi
+      this.isikArizali = new Map(); this.hava = null; this.talepCarpani = 1; this.ekDogum = []; this.olayIst = { baslayan: 0 };
+      const plan = (A.olaylar || []).slice();
+      if (A.rastgeleOlay && A.rastgeleOlay.acik) plan.push(...HS.rastgeleOlayPlani(this.ag, A.tohum * 31 + (harita.tohum || 0), 60, (A.rastgeleOlay.sureDk || 30) * 60, A.rastgeleOlay.siklik));
+      this.olaylar = new HS.OlayYoneticisi(this, plan);
       this._kutuA = [{}, {}, {}]; this._kutuB = [{}, {}, {}];
     }
 
     isikDurumu(L) {
       if (this.rezervasyonModu) return { durum: 'kapali', kalan: 0 };
+      if (this.isikArizali.has(L.son.id)) return { durum: 'arizali', kalan: 0 };
       return this.ag.isikDurumu(L.son, L.isikFazi, this.t);
     }
 
     _gunluk(metin) { this.gunluk.push({ t: this.t, metin }); if (this.gunluk.length > 60) this.gunluk.shift(); }
 
     /* ---------------- Araç doğumu ---------------- */
-    _dogur() {
+    _dogur(zorlaKaynak, zorlaTir) {
       const A = this.ayar, r = this.r;
-      const tip = r() < A.tirOrani ? 'tir' : 'otomobil';
+      let tip = zorlaTir ? 'tir' : (r() < A.tirOrani ? 'tir' : 'otomobil');
+      if (zorlaKaynak && !(zorlaKaynak.ek[tip] > 0)) tip = tip === 'tir' ? 'otomobil' : 'tir';
       const spec = HS.AracTipleri[tip];
-      const kaynak = r.agirlikli(this.ag.cikisNoktalari, d => (d.ek[tip] || 0) * (d.giden.some(k => !k.yol.kapali) ? 1 : 0));
+      const kaynak = zorlaKaynak || r.agirlikli(this.ag.cikisNoktalari, d => (d.ek[tip] || 0) * (d.giden.some(k => !k.yol.kapali) ? 1 : 0));
       if (!kaynak) return;
       for (let deneme = 0; deneme < 6; deneme++) {
         const hedef = r.agirlikli(this.ag.varisNoktalari, d => (d !== kaynak && d.ek.ad !== kaynak.ek.ad && Math.hypot(d.x - kaynak.x, d.y - kaynak.y) > 400) ? (d.ek[tip] || 0) : 0);
@@ -142,13 +149,14 @@
     // Çarpışma kutuları: otomobil 1, tır 3 (çekici + iki parça dorse, virajı izler)
     _kutular(n, dizi) {
       if (n.sabit || n.tip !== 'tir' || n.degisim) {
-        Object.assign(dizi[0], { x: n.x, y: n.y, aci: n.aci, yu: n.uzunluk / 2, yg: n.genislik / 2 });
+        Object.assign(dizi[0], { x: n.x, y: n.y, aci: n.aci, yu: n.uzunluk / 2 - 0.1, yg: n.genislik / 2 - 0.15 });
         return 1;
       }
       const p = {};
-      this._yolNoktasi(n, n.s - 3, p); Object.assign(dizi[0], { x: p.x, y: p.y, aci: p.aci, yu: 3, yg: n.genislik / 2 });
-      this._yolNoktasi(n, n.s - 8.6, p); Object.assign(dizi[1], { x: p.x, y: p.y, aci: p.aci, yu: 2.65, yg: n.genislik / 2 });
-      this._yolNoktasi(n, n.s - 13.9, p); Object.assign(dizi[2], { x: p.x, y: p.y, aci: p.aci, yu: 2.65, yg: n.genislik / 2 });
+      const yg = n.genislik / 2 - 0.15;
+      this._yolNoktasi(n, n.s - 3, p); Object.assign(dizi[0], { x: p.x, y: p.y, aci: p.aci, yu: 2.9, yg });
+      this._yolNoktasi(n, n.s - 8.6, p); Object.assign(dizi[1], { x: p.x, y: p.y, aci: p.aci, yu: 2.6, yg });
+      this._yolNoktasi(n, n.s - 13.9, p); Object.assign(dizi[2], { x: p.x, y: p.y, aci: p.aci, yu: 2.55, yg });
       return 3;
     }
 
@@ -157,8 +165,11 @@
       const A = this.ayar, dt = A.fizikAdimi;
       this.t += dt;
       const t = this.t;
-      // 1) Doğumlar
-      while (t >= this.sonrakiDogum) { this._dogur(); this.sonrakiDogum += this.r.ustel(A.talep / 3600); }
+      // 0) Olay planı
+      this.olaylar.adim(t);
+      // 1) Doğumlar (olay yoğunluğu dahil)
+      while (t >= this.sonrakiDogum) { this._dogur(); this.sonrakiDogum += this.r.ustel(A.talep * this.talepCarpani / 3600); }
+      for (const e of this.ekDogum) while (t >= e.sonraki) { this._dogur(e.kapi, e.tirli); e.sonraki += this.r.ustel(e.oran); }
       for (let i = 0; i < this.bekleyen.length; i++) if (this._yerlestir(this.bekleyen[i])) { this.bekleyen.splice(i, 1); i--; }
       if (this.bekleyen.length > 60) this.bekleyen.splice(0, this.bekleyen.length - 60);
       this.olcum.girisBekleyen = this.bekleyen.length;
@@ -197,7 +208,7 @@
         if (a.kaza) continue;
         const sp = a.spec;
         a.ivme += (a.hedefIvme - a.ivme) * Math.min(1, dt / sp.aktuatorTau);
-        a.ivme = M.sinirla(a.ivme, -sp.acilFren, a.beyin._azamiIvme(a.hiz));
+        a.ivme = M.sinirla(a.ivme, -sp.acilFren * (this.hava ? this.hava.surtunme : 1), a.beyin._azamiIvme(a.hiz));
         let v = a.hiz + a.ivme * dt;
         if (v <= 0) { v = 0; if (a.ivme < 0) a.ivme = 0; }
         const ds = (a.hiz + v) / 2 * dt;

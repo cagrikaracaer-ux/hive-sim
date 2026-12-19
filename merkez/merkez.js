@@ -32,6 +32,7 @@
       this.gozlenen = new Map();
       this.tehlikeler = new Map();
       this.kapaliYollar = new Map();          // yol id → öğrenme zamanı
+      this.arizaliIsiklar = new Map();        // araçların bildirdiği sönmüş ışıklar
       this.kolHiz = new Map();
       this.atanan = new Map();                // kol → bu kolu rotasında taşıyan araç sayısı
       this.giden = [];
@@ -116,6 +117,11 @@
     _olay(k, o, t) {
       if (o.tip === 'sapma') { k.rotaT = -99; }
       else if (o.tip === 'rezIptal') { this.ky.birak(k.id, true); }
+      else if (o.tip === 'isikArizasi' && this.mod === 'hive' && k.eslesme && k.eslesme.serit.tip === 'yol') {
+        const id = k.eslesme.serit.son.id;
+        if (!this.arizaliIsiklar.has(id)) this.ist.isikArizasiOgrenilen = (this.ist.isikArizasiOgrenilen || 0) + 1;
+        this.arizaliIsiklar.set(id, t);
+      }
       else if (o.tip === 'kapali' && this.mod === 'hive' && k.eslesme && k.eslesme.serit.tip === 'yol') {
         let en = null, enF = 0.4;
         for (const c of k.eslesme.serit.cikislar) { const f = Math.abs(M.aciFark(c.cikis.cizgi.basAci(), o.aci)); if (f < enF) { enF = f; en = c; } }
@@ -256,6 +262,7 @@
         let silindi = false;
         for (const [id, h] of this.tehlikeler) if (t - h.t > 20) { this.tehlikeler.delete(id); silindi = true; }
         for (const [id, tt] of this.kapaliYollar) if (t - tt > 150) { this.kapaliYollar.delete(id); silindi = true; }
+        for (const [id, tt] of this.arizaliIsiklar) if (t - tt > 90) this.arizaliIsiklar.delete(id);
         if (silindi) this._herkesiYenidenRotala();
         for (const [kol, v] of this.kolHiz) this.kolHiz.set(kol, v * 0.97 + kol.hiz * 0.03);
         // eşleştirme doğruluğu (yalnızca ölçüm için gerçek dünyayla karşılaştırılır)
@@ -352,9 +359,9 @@
             if (!o.bagli) continue;
             const oc = this._niyetBaglanti(c2.giris, o.niyet);
             if (oc !== c2) continue;
-            const isik2 = c2.giris.son.tip === 'isik' && this.isiklarAcik ? this.ag.isikDurumu(c2.giris.son, c2.giris.isikFazi, t).durum : null;
-            const dist = (c2.giris.uzunluk - o.s) + kk.sDiger, v = Math.max(o.hiz, 0.3);
-            liste.push({ id: o.id, kutuda: false, varis: dist / v, cikis: (dist + o.uzunluk + 1) / v, oncelik: c2.oncelik, hiz: o.hiz, durdu: o.hiz < 0.5 && c2.giris.uzunluk - o.s < 6, isik: isik2, benimMesafe: benimKalan + kk.s, mesafe: dist });
+            const isik2 = c2.giris.son.tip === 'isik' && this.isiklarAcik && !this.arizaliIsiklar.has(c2.giris.son.id) ? this.ag.isikDurumu(c2.giris.son, c2.giris.isikFazi, t).durum : null;
+            const dist = (c2.giris.uzunluk - o.s) + kk.sDiger;
+            liste.push({ id: o.id, kutuda: false, varis: HS.varisTahmini(dist, o.hiz, o.tip, c2.hiz), cikis: HS.varisTahmini(dist + o.uzunluk + 1, o.hiz, o.tip, c2.hiz), oncelik: c2.oncelik, hiz: o.hiz, durdu: o.hiz < 0.5 && c2.giris.uzunluk - o.s < 6, isik: isik2, benimMesafe: benimKalan + kk.s, mesafe: dist });
           }
         }
         if (liste.length) { msj.catisanlar = liste; bayt += liste.length * 26; }
@@ -372,7 +379,7 @@
         if (th.length) { msj.tehlikeler = th; bayt += th.length * 14; }
       }
       // 4) Yeşil dalga hız tavsiyesi (ışıklar açıkken)
-      if (L.tip === 'yol' && L.son.tip === 'isik' && this.isiklarAcik && !this.rezervasyon) {
+      if (L.tip === 'yol' && L.son.tip === 'isik' && this.isiklarAcik && !this.rezervasyon && !this.arizaliIsiklar.has(L.son.id)) {
         const d = L.uzunluk - s, v = k.tel.hiz;
         if (d > 25 && d < 350) {
           const tv = d / Math.max(v, 1);
