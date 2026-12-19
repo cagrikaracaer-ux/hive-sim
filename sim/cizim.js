@@ -68,6 +68,13 @@
         for (let x = Math.max(0, s.kopru[0]); x <= Math.min(s.uzunluk, s.kopru[1]); x += 4) { s.cizgi.konum(x, p); if (x === Math.max(0, s.kopru[0])) c.moveTo(p.x, p.y); else c.lineTo(p.x, p.y); }
         c.stroke();
       }
+      // Göbeklerin orta adası
+      for (const gb of ag.gobekler) {
+        const ic = gb.r - (gb.serit * ag.W) / 2 - 0.8;
+        c.fillStyle = '#1e3326'; c.strokeStyle = '#4c6b55'; c.lineWidth = Math.max(0.6, 1.2 / k);
+        c.beginPath(); c.arc(gb.x, gb.y, Math.max(3, ic), 0, 7); c.fill(); c.stroke();
+        if (gb.ad && k > 0.7) { c.fillStyle = '#7fa48a'; c.font = `${Math.max(3, 9 / k)}px sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(gb.ad, gb.x, gb.y); c.textBaseline = 'alphabetic'; }
+      }
       // Şerit ayırıcıları (yakınken)
       if (k > 1.2) {
         c.strokeStyle = RENK.cizgi; c.lineWidth = 0.15; c.setLineDash([3, 4]);

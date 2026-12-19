@@ -1,6 +1,6 @@
 /* =====================================================================
    ARAYÜZ — sim/arayuz.js
-   Ekran, düğmeler, harita seçimi (dosya ya da tohum), olay planı,
+   Ekran, düğmeler, harita seçimi (rastgele şehir + karakter ya da dosya), olay planı,
    haritaya müdahale, canlı ölçüm ve karşılaştırma.
    ===================================================================== */
 (function () {
@@ -14,15 +14,22 @@
   if (typeof AYARLAR === 'undefined') { hataGoster('ayarlar.js okunamadı (AYARLAR bulunamadı).'); return; }
 
   const ayar = JSON.parse(JSON.stringify(AYARLAR));
-  ayar.haritaKaynak = ayar.haritaKaynak || 'dosya';
-  ayar.haritaTohumu = ayar.haritaTohumu || 1;
+  const rastgeleTohum = () => 1 + Math.floor(Math.random() * 99999);
+  // Açılışta her seferinde yeni bir rastgele şehir (adres çubuğunda tohum yoksa)
+  ayar.haritaKaynak = 'uret';
+  ayar.haritaTohumu = rastgeleTohum();
+  ayar.karakter = 50;              // 0 mahalle arası … 100 otoyol ağırlıklı
+  try { const k = localStorage.getItem('hiveKarakter'); if (k !== null && !isNaN(+k)) ayar.karakter = Math.max(0, Math.min(100, +k)); } catch (e) { /* depolama kapalı olabilir */ }
   const DOSYA_OLAY = typeof OLAYLAR !== 'undefined' ? OLAYLAR : { plan: [], rastgele: { acik: false } };
   ayar.olaylar = (DOSYA_OLAY.plan || []).map((o, i) => HS.olayNormal(o, i)).filter(Boolean);
   ayar.rastgeleOlay = Object.assign({ acik: false, siklik: 'orta', sureDk: 30 }, DOSYA_OLAY.rastgele || {});
-  // Adres çubuğundan: ?harita=1234&tohum=7
+  // Adres çubuğundan: ?harita=1234&karakter=70&tohum=7  (harita=dosya → elle çizilmiş harita)
   try {
     const q = new URLSearchParams(location.search);
-    if (q.get('harita')) { ayar.haritaKaynak = 'uret'; ayar.haritaTohumu = Math.max(1, parseInt(q.get('harita'), 10) || 1); }
+    const h = q.get('harita');
+    if (h === 'dosya') ayar.haritaKaynak = 'dosya';
+    else if (h) { ayar.haritaKaynak = 'uret'; ayar.haritaTohumu = Math.max(1, parseInt(h, 10) || 1); }
+    if (q.get('karakter') !== null) ayar.karakter = Math.max(0, Math.min(100, parseInt(q.get('karakter'), 10) || 0));
     if (q.get('tohum')) ayar.tohum = Math.max(1, parseInt(q.get('tohum'), 10) || 1);
   } catch (e) { /* çerçeve içinde adres okunamayabilir */ }
 
@@ -30,10 +37,11 @@
   let harita = HARITA, haritaAnahtar = null, secim = null, olaySayac = 0;
   const tuval = $('tuval');
 
+  const haritaKimligi = () => ayar.haritaKaynak === 'uret' ? `u${ayar.haritaTohumu}:${ayar.karakter}` : 'dosya';
   function haritaHazirla() {
-    const anahtar = ayar.haritaKaynak === 'uret' ? 'u' + ayar.haritaTohumu : 'dosya';
+    const anahtar = haritaKimligi();
     if (anahtar === haritaAnahtar) return true;
-    try { harita = ayar.haritaKaynak === 'uret' ? HS.haritaUret(ayar.haritaTohumu, ayar.isik) : HARITA; }
+    try { harita = ayar.haritaKaynak === 'uret' ? HS.haritaUret(ayar.haritaTohumu, ayar.isik, ayar.karakter / 100) : HARITA; }
     catch (e) { hataGoster(e.message); return false; }
     haritaAnahtar = anahtar;
     if (cizer) cizer.sigdir(harita);
@@ -47,11 +55,12 @@
     if (!cizer) { cizer = new HS.Cizer(tuval); boyutla(); cizer.sigdir(harita); }
     cizer.secili = null;
     $('aracBilgi').innerHTML = 'Haritada bir araca dokun.';
-    $('haritaOzet').textContent = harita.ozet ? harita.ozet : `${harita.ad} · harita/sehir.js`;
+    $('haritaOzet').textContent = ayar.haritaKaynak === 'uret' ? `Şehir #${ayar.haritaTohumu}: ${harita.ozet}` : `${harita.ad} · harita/sehir.js`;
     formuDoldur();
     try {
       const q = new URLSearchParams(location.search);
-      if (ayar.haritaKaynak === 'uret') q.set('harita', ayar.haritaTohumu); else q.delete('harita');
+      if (ayar.haritaKaynak === 'uret') { q.set('harita', ayar.haritaTohumu); q.set('karakter', ayar.karakter); }
+      else { q.set('harita', 'dosya'); q.delete('karakter'); }
       q.set('tohum', ayar.tohum);
       history.replaceState(null, '', location.pathname + '?' + q.toString());
     } catch (e) { /* adres değiştirilemiyorsa önemli değil */ }
@@ -290,7 +299,7 @@
 
   /* ---------------- Ayar formu ---------------- */
   function formuDoldur() {
-    $('fHarita').value = ayar.haritaKaynak; $('fHaritaTohum').value = ayar.haritaTohumu;
+    $('fHarita').value = ayar.haritaKaynak; $('fKarakter').value = ayar.karakter; karakterYaz();
     $('fMod').value = ayar.mod;
     $('fOran').value = Math.round(ayar.hiveOrani * 100); $('fOranD').textContent = `%${Math.round(ayar.hiveOrani * 100)}`;
     $('fDiger').value = ayar.bagliOlmayanlar;
@@ -312,17 +321,28 @@
   for (const [id, gost, fmt] of [['fOran', 'fOranD', v => `%${v}`], ['fTalep', 'fTalepD', v => v], ['fTir', 'fTirD', v => `%${v}`], ['fGecikme', 'fGecikmeD', v => `${v} ms`], ['fKayip', 'fKayipD', v => `%${v}`]]) {
     $(id).addEventListener('input', () => { $(gost).textContent = fmt($(id).value); alanlar(); });
   }
-  for (const id of ['fMod', 'fKavsak', 'fHarita']) $(id).addEventListener('change', alanlar);
-  $('zar').addEventListener('click', () => { $('fHarita').value = 'uret'; $('fHaritaTohum').value = 1 + Math.floor(Math.random() * 99999); alanlar(); uygula(); });
-  function uygula() {
-    const eskiHarita = ayar.haritaKaynak + ayar.haritaTohumu;
-    ayar.haritaKaynak = $('fHarita').value; ayar.haritaTohumu = Math.max(1, +$('fHaritaTohum').value || 1);
+  for (const id of ['fMod', 'fKavsak']) $(id).addEventListener('change', alanlar);
+  // Şehir: seçim, karakter sürgüsü ve zar anında uygulanır (tohum sorulmaz)
+  function karakterYaz() {
+    const v = +$('fKarakter').value;
+    $('fKarakterD').textContent = v < 20 ? 'mahalle arası' : v < 45 ? 'mahalle ağırlıklı' : v < 60 ? 'karışık' : v < 85 ? 'otoyol ağırlıklı' : 'otoyol şehri';
+  }
+  $('fKarakter').addEventListener('input', karakterYaz);
+  $('fKarakter').addEventListener('change', () => {
+    try { localStorage.setItem('hiveKarakter', $('fKarakter').value); } catch (e) { /* önemli değil */ }
+    $('fHarita').value = 'uret'; alanlar(); uygula();
+  });
+  $('fHarita').addEventListener('change', () => { alanlar(); uygula(); });
+  $('zar').addEventListener('click', () => { const eski = haritaKimligi(); $('fHarita').value = 'uret'; ayar.haritaTohumu = rastgeleTohum(); alanlar(); uygula(eski); });
+  function uygula(eskiHarita) {
+    if (typeof eskiHarita !== 'string') eskiHarita = haritaKimligi();
+    ayar.haritaKaynak = $('fHarita').value; ayar.karakter = +$('fKarakter').value;
     ayar.mod = $('fMod').value; ayar.hiveOrani = +$('fOran').value / 100; ayar.bagliOlmayanlar = $('fDiger').value;
     ayar.kavsakYonetimi = $('fKavsak').value; ayar.talep = +$('fTalep').value; ayar.tirOrani = +$('fTir').value / 100;
     ayar.ag.gecikmeMs = +$('fGecikme').value; ayar.ag.kayipOrani = +$('fKayip').value / 100; ayar.tohum = +$('fTohum').value || 1;
     // Harita değişince yol ve kavşak adları değişir: o haritaya bağlı planlı olaylar düşer
     let dusen = 0;
-    if (eskiHarita !== ayar.haritaKaynak + ayar.haritaTohumu) {
+    if (eskiHarita !== haritaKimligi()) {
       const once = ayar.olaylar.length;
       ayar.olaylar = ayar.olaylar.filter(o => !(o.yol || o.dugum || o.kapi));
       dusen = once - ayar.olaylar.length;

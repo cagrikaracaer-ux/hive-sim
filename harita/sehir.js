@@ -16,6 +16,11 @@
                  karşılıklı yollar otomatik eşleşir)
      'dur'     : dört yönlü DUR levhası (önce gelen önce geçer)
      'oncelik' : ana yol öncelikli kavşak / birleşme. ek: { ana: ['yolId','yolId'] }
+     'gobek'   : göbekli (dönel) kavşak. ek: { r: halka yarıçapı m, ad: 'Liman Göbeği' }
+                 Düğüm göbeğin merkezidir; bağlanan yollar halkaya kendiliğinden
+                 bağlanır. Halka saat yönünün tersine döner. Girecek araç
+                 göbektekine yol verir (KTK md. 57). Yolların ilk kıvrım noktası
+                 halkadan en az 8 m dışarıda olmalı.
      'giris'   : harita kenarı ya da otopark. Araçlar buradan doğar ve buraya
                  gider. ek: { ad, otomobil: ağırlık, tir: ağırlık }
 
@@ -54,8 +59,8 @@ var HARITA = {
     ['HW_m1b', 310,  150, 'oncelik', {}],
     ['HW0',      0,  150, 'giris',   { ad: 'Otoyol Batı', otomobil: 4, tir: 3 }],
     // --- Otoyol kavşakları ---
-    ['I1',     710,  255, 'isik',    { yesil: 18 }],
-    ['I2',    1760,  255, 'isik',    { yesil: 18 }],
+    ['I1',     710,  243, 'gobek',   { r: 28, ad: 'Batı Kavşağı' }],
+    ['I2',    1760,  243, 'gobek',   { r: 28, ad: 'Liman Kavşağı' }],
     // --- Şehir merkezi ızgarası ---
     ['A1',     710,  340, 'isik',    { faz: 0 }],
     ['A2',     960,  340, 'isik',    { faz: 17 }],
@@ -84,7 +89,7 @@ var HARITA = {
     ['R5',     250,  780, 'dur',     {}],
     ['R6',     450,  780, 'dur',     {}],
     // --- Liman bölgesi ---
-    ['P2',    1760,  900, 'oncelik', { ana: ['l_p1p2', 'l_p2g2'] }],
+    ['P2',    1760,  900, 'gobek',   { r: 28, ad: 'Liman Göbeği' }],
     ['G1',    2400,  560, 'giris',   { ad: 'Liman Kapısı 1', otomobil: 1, tir: 7 }],
     ['G2',    2400,  900, 'giris',   { ad: 'Liman Kapısı 2', otomobil: 0.5, tir: 7 }],
     // --- Sahil yolu ---
@@ -114,14 +119,14 @@ var HARITA = {
     ['o_w5',  'HW_m1',  'HW_m1b', 4, 0, 120, { ad: 'Otoyol D-100 (hızlanma şeridi)', kaydir: 1.75 }],
     ['o_w5b', 'HW_m1b', 'HW0',    3, 0, 120, { ad: 'Otoyol D-100' }],
     // --- Rampalar (tek şerit, 60). Batı yönü rampaları otoyolun üstünden köprüyle geçer ---
-    ['r1', 'HE_d1', 'I1',    1, 0, 60, { ad: 'Batı çıkış rampası', ara: [[610, 200], [680, 225]] }],
-    ['r2', 'I1',    'HE_m1', 1, 0, 60, { ad: 'Batı giriş rampası', ara: [[740, 225], [800, 192], [835, 188]] }],
-    ['r3', 'HW_d1', 'I1',    1, 0, 60, { ad: 'Batı köprülü rampa', ara: [[820, 128], [760, 122], [735, 190]], kopru: [0.42, 0.8] }],
-    ['r4', 'I1',    'HW_m1', 1, 0, 60, { ad: 'Batı köprülü rampa', ara: [[700, 190], [680, 120], [620, 118]], kopru: [0.18, 0.52] }],
-    ['r5', 'HE_d2', 'I2',    1, 0, 60, { ad: 'Liman çıkış rampası', ara: [[1660, 200], [1730, 225]] }],
-    ['r6', 'I2',    'HE_m2', 1, 0, 60, { ad: 'Liman giriş rampası', ara: [[1790, 225], [1850, 192], [1885, 188]] }],
-    ['r7', 'HW_d2', 'I2',    1, 0, 60, { ad: 'Liman köprülü rampa', ara: [[1870, 128], [1810, 122], [1785, 190]], kopru: [0.42, 0.8] }],
-    ['r8', 'I2',    'HW_m2', 1, 0, 60, { ad: 'Liman köprülü rampa', ara: [[1750, 190], [1730, 120], [1670, 118]], kopru: [0.18, 0.52] }],
+    ['r1', 'HE_d1', 'I1',    1, 0, 60, { ad: 'Batı çıkış rampası', ara: [[600, 192], [640, 222], [662, 250]] }],
+    ['r2', 'I1',    'HE_m1', 1, 0, 60, { ad: 'Batı giriş rampası', ara: [[758, 250], [780, 222], [820, 192]] }],
+    ['r3', 'HW_d1', 'I1',    1, 0, 60, { ad: 'Batı köprülü rampa', ara: [[825, 128], [775, 120], [750, 140], [742, 190], [733, 214]], kopru: [0.54, 0.86] }],
+    ['r4', 'I1',    'HW_m1', 1, 0, 60, { ad: 'Batı köprülü rampa', ara: [[687, 214], [678, 190], [670, 140], [645, 120], [612, 130]], kopru: [0.14, 0.46] }],
+    ['r5', 'HE_d2', 'I2',    1, 0, 60, { ad: 'Liman çıkış rampası', ara: [[1650, 192], [1690, 222], [1712, 250]] }],
+    ['r6', 'I2',    'HE_m2', 1, 0, 60, { ad: 'Liman giriş rampası', ara: [[1808, 250], [1830, 222], [1870, 192]] }],
+    ['r7', 'HW_d2', 'I2',    1, 0, 60, { ad: 'Liman köprülü rampa', ara: [[1875, 128], [1825, 120], [1800, 140], [1792, 190], [1783, 214]], kopru: [0.54, 0.86] }],
+    ['r8', 'I2',    'HW_m2', 1, 0, 60, { ad: 'Liman köprülü rampa', ara: [[1737, 214], [1728, 190], [1720, 140], [1695, 120], [1662, 130]], kopru: [0.14, 0.46] }],
     ['b_i1', 'I1', 'A1', 2, 2, 50, { ad: 'Bulvar bağlantısı' }],
     ['b_i2', 'I2', 'D1', 2, 2, 50, { ad: 'Liman bağlantısı' }],
     // --- Dikey caddeler ---
@@ -186,7 +191,7 @@ var HARITA = {
     [15, 355, 235, 545], [265, 355, 435, 545], [465, 355, 695, 545],
     [15, 575, 235, 765], [265, 575, 435, 765], [465, 575, 695, 765],
     [15, 795, 235, 1040], [265, 795, 435, 1030], [465, 795, 695, 1010],
-    [1775, 575, 2385, 885], [1775, 355, 2385, 545],
+    [1800, 575, 2385, 885], [1775, 355, 2385, 545],
   ],
 
   /* Ekranda bölge adları (sadece görsel) */

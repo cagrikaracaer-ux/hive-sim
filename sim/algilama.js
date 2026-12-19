@@ -133,12 +133,12 @@
       if (d.tip === 'giris') sahne.kavsak = { tip: 'giris', mesafe: kalan, cikislar: [] };
       else {
         const ex = (c) => ({
-          id: c.no, donus: c.donus, aci: c.cikis.cizgi.basAci(), hiz: c.cikis.hiz, tirHiz: c.cikis.tirHiz,
+          id: c.no, donus: c.donus, aci: c.cikis.cizgi.basAci(), hiz: c.cikis.hiz, tirHiz: c.cikis.tirHiz, cikisSira: c.cikis.sira,
           tirYasak: c.cikis.tirYasak, kapali: !!c.cikis.yol.kapali, R: c.R, uzunluk: c.uzunluk, oncelik: c.oncelik,
-          bosluk: cikisBoslugu(D, c, gorunur),
+          ...cikisBoslugu(D, c, gorunur),
         });
         sahne.kavsak = {
-          tip: d.tip, mesafe: kalan,
+          tip: d.tip, mesafe: kalan, gobek: !!d.ek.gobek,   // göbekli kavşak levhası / halka görünüyor
           isik: d.tip === 'isik' ? D.isikDurumu(L).durum : null,
           cikislar: L.cikislar.map(ex),
           // şerit okları: hangi şeritten hangi yöne gidilir
@@ -168,14 +168,33 @@
       }
       if (bulundu) break;
     }
-    // b) aynı şeritten başka yöne dönen ama arkası henüz ayrılmamış araçlar (kavşak girişi ortak)
+    // a2) yolumun son parçası kısa bir şeritse (göbek halkası): ondan sonraki kavşağın girişinde duran araçlar
+    if (!onde) {
+      const sonP = yol[yol.length - 1];
+      if (sonP.l.tip === 'yol' && sonP.l !== L && sonP.l.uzunluk < 45) {
+        const ofs2 = sonP.ofset + sonP.l.uzunluk;
+        for (const c of sonP.l.cikislar) {
+          const cl = D.listeler.get(c);
+          if (cl) for (const n of cl) if (n.s - n.uzunluk < 8 && n !== a && gorunur(n)) { const bos = ofs2 + n.s - n.uzunluk; if (bos < menzil) oneAday(n, bos); }
+        }
+      }
+    }
+    // b) aynı şeritten başka yöne dönen ama arkası henüz ayrılmamış araçlar (kavşak girişi ortak).
+    //    Burnu kardeş bağlantıyı geçip çıkış şeridine varmış uzun aracın dorsesi de sayılır.
     if (L.tip === 'yol') for (const c of L.cikislar) {
       if (c === a.secilen) continue;
-      const cl = D.listeler.get(c);
       const ayr = a.secilen && a.secilen.ayrilma ? (a.secilen.ayrilma.get(c) || 8) : 8;
+      const cl = D.listeler.get(c);
       if (cl) for (const n of cl) if (n.s - n.uzunluk < ayr && gorunur(n)) {
         const bos = kalan + n.s - n.uzunluk;
         if (bos > -1) oneAday(n, bos);
+      }
+      const cx = D.listeler.get(c.cikis);
+      if (cx) for (const n of cx) {
+        if (n.s - n.uzunluk >= 0) break;
+        if (n.onceki !== c || !gorunur(n)) continue;
+        const arka = c.uzunluk + n.s - n.uzunluk;
+        if (arka < ayr) { const bos = kalan + arka; if (bos > -1) oneAday(n, bos); }
       }
     }
     // Kavşak içi bağlantıdaysam kardeş bağlantıların başındaki araçlar
@@ -188,6 +207,13 @@
         if (cl) for (const n of cl) if (n.s - n.uzunluk < ayr && n.s - n.uzunluk > a.s - 1 && gorunur(n)) {
           const bos = n.s - n.uzunluk - a.s;
           if (!onde || bos < onde.mesafe) onde = olc(n, bos);
+        }
+        const cx = D.listeler.get(c.cikis);
+        if (cx) for (const n of cx) {
+          if (n.s - n.uzunluk >= 0) break;
+          if (n.onceki !== c || !gorunur(n)) continue;
+          const arka = c.uzunluk + n.s - n.uzunluk;
+          if (arka < ayr && arka > a.s - 1) { const bos = arka - a.s; if (!onde || bos < onde.mesafe) onde = olc(n, bos); }
         }
       }
     }
@@ -322,13 +348,13 @@
     return sahne;
   };
 
-  // Çıkış şeridinin başında ne kadar boş yer görünüyor (kavşağı tıkamamak için)
+  // Çıkış şeridinin başında ne kadar boş yer görünüyor ve oradaki araç ne hızda (kavşağı tıkamamak için)
   function cikisBoslugu(D, c, gorunur) {
     const lst = D.listeler.get(c.cikis);
     if (lst) for (const n of lst) {
       if (n.s - n.uzunluk > 80) break;
-      if (gorunur(n)) return n.s - n.uzunluk;
+      if (gorunur(n)) return { bosluk: n.s - n.uzunluk, boslukHiz: n.hiz };
     }
-    return 999;
+    return { bosluk: 999, boslukHiz: 99 };
   }
 })(typeof window !== 'undefined' ? window : globalThis);

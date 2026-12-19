@@ -6,7 +6,8 @@ Ortak bir merkez bilgisayara bağlı ("hive mind") otonom araçların, bugünkü
 
 - İnternette: **https://cagrikaracaer-ux.github.io/hive-sim/**
 - Bilgisayarında: `index.html` dosyasına çift tıkla. İnternet bağlantısı gerekmez.
-- Belirli bir şehri paylaşmak için adrese tohum ekle: `.../hive-sim/?harita=777&tohum=42`
+- Sayfa her açılışta yeni bir rastgele şehir kurar. Paneldeki **Şehir karakteri** sürgüsüyle şehrin mahalle arası mı otoyol ağırlıklı mı olacağını seçersin, 🎲 ile yenisini çekersin. Tohum sorulmaz.
+- Beğendiğin şehri paylaşmak için adres çubuğundaki adresi kopyala: `.../hive-sim/?harita=777&karakter=70&tohum=42`. Elle çizilmiş harita için `?harita=dosya`.
 
 - Sürükle: haritayı kaydır. Tekerlek ya da iki parmak: yakınlaştır.
 - Bir araca dokun: kamerasının gördüklerini (yeşil çizgiler), algılama menzilini, merkezdeki rotasını (mavi) ve merkezin onu GPS'ten nereye oturttuğunu (pembe nokta) gösterir. Sağdaki panel aracın o anki kararını ve sebebini yazar.
@@ -55,7 +56,8 @@ Her dosyanın başında Türkçe açıklama var. Bir dosyayı değiştirince say
 
 **Düğüm:** `['B2', 960, 560, 'isik', { faz: 33 }]`
 - Konum metre cinsindendir. x sağa, y aşağı doğru artar.
-- Tipler: `isik` (trafik ışığı), `dur` (dört yönlü DUR), `oncelik` (ana yol öncelikli; `ana: ['yol1','yol2']`), `giris` (araçların doğduğu ve gittiği kapı; `otomobil` ve `tir` ağırlıkları).
+- Tipler: `isik` (trafik ışığı), `dur` (dört yönlü DUR), `oncelik` (ana yol öncelikli; `ana: ['yol1','yol2']`), `gobek` (göbekli kavşak; `r: 28` halka yarıçapı), `giris` (araçların doğduğu ve gittiği kapı; `otomobil` ve `tir` ağırlıkları).
+- Göbek için yalnızca merkez düğümünü yazman yeter: `['P2', 1760, 900, 'gobek', { r: 28, ad: 'Liman Göbeği' }]`. Ona bağlanan yollar halkaya kendiliğinden bağlanır.
 
 **Yol:** `['c560_1', 'B1', 'B2', 2, 2, 50, { ad: 'İstiklal Caddesi' }]`
 - Sırasıyla: id, başlangıç, bitiş, A→B şerit sayısı, B→A şerit sayısı, hız sınırı.
@@ -66,15 +68,29 @@ Her dosyanın başında Türkçe açıklama var. Bir dosyayı değiştirince say
 
 Binalar `[x1, y1, x2, y2]` dikdörtgendir ve kameraların görüşünü keser. Kavşak köşesindeki bina, çapraz gelen aracın geç görülmesine yol açar. Hive'ın kavşaklarda fark yarattığı yer burasıdır.
 
-## Harita tohumu
+## Rastgele şehir ve karakter sürgüsü
 
-Panelin en üstünde **Şehir: Tohumla üretilen** seç, bir sayı yaz ya da 🎲'a bas. Her sayı başka bir şehir verir: 4-7 kolon, 3-4 sıra eğik ızgara, bir ya da iki ana cadde, DUR levhalı mahalle, liman kapıları, varsa otoyol ve köprülü rampaları, varsa kıvrımlı sahil yolu, AVM otoparkı ve binalar. Aynı sayı her zaman aynı şehri verir. Bütün kapılar arasında yol olduğu, üretimde denetlenir.
+Panelin en üstünde **Şehir: Rastgele üretilen şehir** seçiliyken her açılışta, sürgüyü her bıraktığında ve 🎲'a her bastığında yeni bir şehir kurulur:
+
+| Sürgü | Şehir |
+|---|---|
+| 🏘 Mahalle arası | Küçük adalar, dar sokaklar, 30–40 km/s, çok DUR levhası ve küçük göbekler, yarısına yakını tır yasak konut bölgesi, otoyol yok |
+| Karışık | Bir ya da iki bulvar, mahalle, çoğunlukla bir otoyol kavşağı |
+| Otoyol ağırlıklı 🛣 | Büyük adalar, 60–70 km/s bulvarlar, çoğunlukla ışık, iki ya da üç göbekli otoyol kavşağı, otoyoldan daha çok araç |
+
+Her şehirde ayrıca liman kapıları, varsa kıvrımlı sahil yolu ve AVM otoparkı olur. Bütün kapılar arasında yol olduğu üretimde denetlenir. Aynı tohum ve aynı karakter her zaman aynı şehri verir; adres çubuğu ikisini de taşır.
 
 İki tohum ayrıdır:
-- **Harita tohumu** şehri belirler.
-- **Trafik tohumu** araçların ne zaman nereden çıkıp nereye gideceğini belirler.
+- **Harita tohumu** şehri belirler (adreste `harita=`).
+- **Trafik tohumu** araçların ne zaman nereden çıkıp nereye gideceğini belirler (panelde, adreste `tohum=`).
 
-Hive'ın üstünlüğü tek bir haritaya özgü mü, diye bakmak için aynı karşılaştırmayı birkaç harita tohumunda koştur.
+Hive'ın üstünlüğü tek bir haritaya özgü mü, diye bakmak için aynı karşılaştırmayı birkaç şehirde koştur.
+
+## Kavşak kuralları
+
+- **Göbekli kavşak (KTK md. 57):** göbeğe gelen sürücü göbeğin içindekine yol verir. Girişte sıra önce gelenindir. İki şeritten gelen girişte soldaki şerit sağdakine yol verir. Uzun bekleyen tır, karşıdaki rahatça yavaşlayabilecekse burnunu sokar (gerçekte de böyle olur).
+- **Hive, ışıksız:** merkez her kavşakta aynı kuralla sıra verir. Önce kavşağın içindekiler, sonra göbekteki araçlar, sonra ilk izin isteyen. Geç kalıp iznini kaybeden araç sırasını kaybetmez. Kimseyle kesişmeyen hareketler (otoyolda ayrılma, göbekten çıkış) izin beklemez. Çıkış şeridinde yer yoksa izin ertelenir; böylece kimse kavşağın içinde kalıp tıkamaz.
+- **Uzun araçlar:** dorsesi henüz kavşaktan çıkmamış tır, yanındaki ayrılan şeritteki araçlar tarafından da öndeki araç sayılır.
 
 ## Olaylar
 
@@ -129,7 +145,8 @@ Tek koşu tek tohumdur. Sağlam sonuç için birkaç farklı tohumla tekrarla. S
 - **Araç takibi:** ACC modeli (IDM + sabit ivme sezgisi). IDM'in, araya giren araçta aşırı fren yapma sorununu giderir.
 - **Şerit değiştirme:** MOBIL benzeri. Kazanç, arkadakine verilen rahatsızlık ve nezaket katsayısı hesaba katılır. Tırlar 3+ şeritli yolda en sol şeride geçmez.
 - **Kavşak:** her kavşak bağlantısının çatışma noktaları haritadan hesaplanır. Araçlar kameralarıyla gördükleri araçların sinyalinden niyetlerini tahmin eder. Hive araçları niyeti merkezden kesin bilir.
-- **Işıksız kavşak:** merkez, her çatışma noktasında araçların bulunacağı zaman pencerelerini ayırır (0,8 sn pay, tırda 1,2 sn) ve çakışmayan en erken giriş saatini verir. Araç sanal bir öncü aracı izleyerek o saatte çizgide olur.
+- **Işıksız kavşak:** merkez, her çatışma noktasında araçların bulunacağı zaman pencerelerini ayırır (0,8 sn pay, tırda 1,2 sn) ve çakışmayan en erken giriş saatini verir. Pencere başı aracın en hızlı, sonu en yavaş olası kalkışıyla hesaplanır. Sıra kuralı yukarıda (Kavşak kuralları). Araç sanal bir öncü aracı izleyerek o saatte çizgide olur; çizgide bekleyen araç tam zamanında varacağı an kalkar.
+- **Göbek:** `gobek` düğümü, bağlanan yollar arasında tek yönlü halka parçalarına açılır. Her bağlantı noktası ana yolu halka olan bir öncelik kavşağıdır.
 - **Fizik:** şerit üzerinde hareket, aktüatör gecikmesi, motor gücüyle sınırlı ivme. Çarpışma 2B gövdelerle (tır 3 parça) gerçekten kontrol edilir. Yani çarpışmalar kurguyla engellenmez; yanlış karar gerçekten kazaya döner.
 - **Enerji:** yuvarlanma direnci + hava direnci + ivme. Frenle geri kazanım ve yardımcı yük dahil. Konvoyda arkadaki tır daha az hava direnci görür.
 
@@ -137,7 +154,7 @@ Tek koşu tek tohumdur. Sağlam sonuç için birkaç farklı tohumla tekrarla. S
 
 - Görüntü 2B ve sadedir; teknik ayrıntıya odaklanmak için bilerek böyle.
 - Araçlar şerit merkezinde ilerler; direksiyon dinamiği yok. Şerit değiştirme yanal geçişle modellenir.
-- Yaya, bisiklet, hava koşulu, yokuş yok.
+- Yaya, bisiklet, yokuş yok. Göbekler tek şeritlidir.
 - Merkez tek bir sunucu kabul edilir. Merkezin çökmesi "Ağı kes" ile denenebilir.
 
 ## Testler
@@ -147,5 +164,5 @@ Node.js ile, tarayıcı olmadan:
 ```
 node test/t1_temel.js hive 300 rezervasyon     # 5 dakika koştur, özet bas
 node test/t2_karsilastirma.js 10 42             # 5 senaryo, 10 dakika ölçüm, tohum 42
-node test/t3_harita_olay.js 6 240               # 6 üretilmiş şehir, rastgele olaylarla 4'er dakika
+node test/t3_harita_olay.js 10 300              # 10 üretilmiş şehir (5 farklı karakter), rastgele olaylarla 5'er dakika
 ```

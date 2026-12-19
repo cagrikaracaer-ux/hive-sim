@@ -10,9 +10,100 @@
   const HS = g.HS;
   const M = HS.M;
 
+  /* GÖBEKLİ (DÖNEL) KAVŞAK: 'gobek' düğümü, çevresinde tek yönlü bir
+     halkaya açılır. Her bağlanan yol halkaya bir alt düğümde girer/çıkar.
+     Halka saat yönünün tersine döner (sağdan trafik). Alt düğümlerde ana yol
+     halkadır: girecek araç göbektekine yol verir (KTK md. 57). */
+  function gobekleriAc(h) {
+    if (!h.dugumler.some(d => d[3] === 'gobek')) return h;
+    const konum = new Map(h.dugumler.map(d => [d[0], [d[1], d[2]]]));
+    const yollar = h.yollar.map(y => { const k = y.slice(); k[6] = Object.assign({}, y[6] || {}); return k; });
+    const dugumler = [], gobekler = [];
+    for (const d of h.dugumler) {
+      const [gid, gx, gy, tip, ek0] = d;
+      if (tip !== 'gobek') { dugumler.push(d); continue; }
+      const ek = ek0 || {};
+      const R = ek.r || 24;
+      const kollar = [];
+      for (const y of yollar) {
+        if (y[1] === gid && y[2] === gid) throw new Error(`Harita hatası: '${y[0]}' yolunun iki ucu da aynı göbekte`);
+        for (const uc of [1, 2]) {
+          if (y[uc] !== gid) continue;
+          const ara = y[6].ara || [];
+          const k = uc === 1 ? (ara.length ? ara[0] : konum.get(y[2])) : (ara.length ? ara[ara.length - 1] : konum.get(y[1]));
+          if (!k) throw new Error(`Harita hatası: '${y[0]}' yolunun düğümü bulunamadı`);
+          const uz = Math.hypot(k[0] - gx, k[1] - gy);
+          if (uz < R + 8) throw new Error(`Harita hatası: '${y[0]}' yolunun ilk kıvrım noktası '${gid}' göbeğine çok yakın (göbek yarıçapı ${R} m)`);
+          kollar.push({ y, uc, aci: Math.atan2(k[1] - gy, k[0] - gx) });
+        }
+      }
+      if (kollar.length < 2) throw new Error(`Harita hatası: '${gid}' göbeğine en az iki yol bağlanmalı`);
+      kollar.sort((a, b) => a.aci - b.aci);
+      const n = kollar.length;
+      for (let i = 0; i < n; i++) {
+        const a = kollar[i], b = kollar[(i + 1) % n];
+        const fark = ((b.aci - a.aci) + 2 * Math.PI) % (2 * Math.PI) || 2 * Math.PI;
+        if (fark * R < 20) throw new Error(`Harita hatası: '${gid}' göbeğinde '${a.y[0]}' ve '${b.y[0]}' yolları birbirine çok yakın bağlanıyor; göbeği büyüt (r) ya da yolları ayır`);
+      }
+      const altId = (i) => `${gid}~${kollar[i].y[0]}`;
+      const halkaId = (i) => `${gid}~h${i}`;
+      kollar.forEach((k, i) => {
+        const id = altId(i);
+        dugumler.push([id, Math.round((gx + R * Math.cos(k.aci)) * 10) / 10, Math.round((gy + R * Math.sin(k.aci)) * 10) / 10, 'oncelik',
+          { ana: [halkaId((i + 1) % n), halkaId(i)], gobek: gid }]);
+        k.y[k.uc] = id;
+      });
+      // halka parçası i: alt düğüm i → i-1 (açı azalır = ekranda saat yönünün tersi)
+      for (let i = 0; i < n; i++) {
+        const j = (i - 1 + n) % n;
+        const a0 = kollar[i].aci;
+        let a1 = kollar[j].aci;
+        while (a1 >= a0) a1 -= 2 * Math.PI;
+        const adim = Math.max(2, Math.ceil((a0 - a1) / 0.14));
+        const ara = [];
+        for (let s = 1; s < adim; s++) { const t = a0 + (a1 - a0) * s / adim; ara.push([Math.round((gx + R * Math.cos(t)) * 10) / 10, Math.round((gy + R * Math.sin(t)) * 10) / 10]); }
+        yollar.push([halkaId(i), altId(i), altId(j), ek.serit || 1, 0, ek.hiz || 30, { ad: ek.ad || 'Göbek', ara, halka: true, gobek: gid, tirHiz: ek.tirHiz }]);
+      }
+      gobekler.push({ id: gid, x: gx, y: gy, r: R, ad: ek.ad || null, serit: ek.serit || 1 });
+    }
+    return Object.assign({}, h, { dugumler, yollar, gobekler });
+  }
+  HS.gobekleriAc = gobekleriAc;
+
+  // Göbeğin halkasına taşan binayı kırp (görüşü ve çizimi bozmasın); sığmayanı at
+  function binalariKirp(binalar, gobekler) {
+    if (!gobekler.length) return binalar;
+    const cikti = [];
+    for (const b of binalar) {
+      let [x1, y1, x2, y2] = b, tamam = true;
+      for (const gb of gobekler) {
+        const rr = gb.r + gb.serit * 1.75 + 6;
+        const px = Math.max(x1, Math.min(gb.x, x2)), py = Math.max(y1, Math.min(gb.y, y2));
+        if (Math.hypot(px - gb.x, py - gb.y) >= rr) continue;
+        const dy = Math.max(0, y1 - gb.y, gb.y - y2), dx = Math.max(0, x1 - gb.x, gb.x - x2);
+        const se = [];
+        if (gb.x <= x1) se.push(['x1', gb.x + Math.sqrt(Math.max(0, rr * rr - dy * dy)), (y2 - y1)]);
+        if (gb.x >= x2) se.push(['x2', gb.x - Math.sqrt(Math.max(0, rr * rr - dy * dy)), (y2 - y1)]);
+        if (gb.y <= y1) se.push(['y1', gb.y + Math.sqrt(Math.max(0, rr * rr - dx * dx)), (x2 - x1)]);
+        if (gb.y >= y2) se.push(['y2', gb.y - Math.sqrt(Math.max(0, rr * rr - dx * dx)), (x2 - x1)]);
+        let en = null, kayip = Infinity;
+        for (const [k, v, boy] of se) {
+          const kk = (k === 'x1' ? v - x1 : k === 'x2' ? x2 - v : k === 'y1' ? v - y1 : y2 - v) * boy;
+          if (kk < kayip) { kayip = kk; en = [k, v]; }
+        }
+        if (!en) { tamam = false; break; }
+        if (en[0] === 'x1') x1 = en[1]; else if (en[0] === 'x2') x2 = en[1]; else if (en[0] === 'y1') y1 = en[1]; else y2 = en[1];
+      }
+      if (tamam && x2 - x1 > 8 && y2 - y1 > 8) cikti.push([x1, y1, x2, y2]);
+    }
+    return cikti;
+  }
+
   class YolAgi {
-    constructor(harita, isikAyar) {
+    constructor(harita0, isikAyar) {
+      const harita = gobekleriAc(harita0);
       this.harita = harita;
+      this.gobekler = harita.gobekler || [];
       this.W = harita.seritGenisligi || 3.5;
       this.isikAyar = isikAyar || { yesil: 26, sari: 3, tumKirmizi: 2 };
       this.dugumler = new Map();
@@ -37,7 +128,7 @@
       for (const d of this.harita.dugumler) {
         const [id, x, y, tip, ek] = d;
         if (this.dugumler.has(id)) this._hata(`'${id}' düğümü iki kez tanımlanmış`);
-        if (!['isik', 'dur', 'oncelik', 'giris'].includes(tip)) this._hata(`'${id}' düğümünün tipi geçersiz: ${tip}`);
+        if (!['isik', 'dur', 'oncelik', 'giris'].includes(tip)) this._hata(`'${id}' düğümünün tipi geçersiz: ${tip} (isik, dur, oncelik, gobek ya da giris olmalı)`);
         this.dugumler.set(id, { id, x, y, tip, ek: ek || {}, yollar: [], gelen: [], giden: [], baglantilar: [], r: 0 });
       }
     }
@@ -168,6 +259,7 @@
             const cAci = ck.seritler[0].cizgi.basAci();
             let donus = HS.donusSinifi(gAci, cAci);
             if (donus === 'geri' && !cikmaz) continue;
+            if (gk.yol.ek.halka && ck.yol.ek.halka) donus = 'duz';   // göbekte dönmeye devam
             adaylar.push({ ck, donus, fark: M.aciFark(gAci, cAci) });
           }
           // çatal kuralı: birden çok "düz" varsa en düz olan düz kalır
@@ -203,7 +295,10 @@
         for (const pl of plan) {
           const n = pl.gk.seritler.length, m = pl.ck.seritler.length;
           const eslesme = [];
-          if (pl.donus === 'sag') eslesme.push([0, 0]);
+          const halkayaGiris = pl.ck.yol.ek.halka && !pl.gk.yol.ek.halka, halkadanCikis = pl.gk.yol.ek.halka && !pl.ck.yol.ek.halka;
+          if (halkayaGiris) for (let i = 0; i < n; i++) eslesme.push([i, Math.min(i, m - 1)]);        // göbeğe her şeritten girilir (fermuar)
+          else if (halkadanCikis) for (let j = 0; j < m; j++) eslesme.push([0, j]);                   // göbekten çıkışta istediği şeride
+          else if (pl.donus === 'sag') eslesme.push([0, 0]);
           else if (pl.donus === 'sol' || pl.donus === 'geri') eslesme.push([n - 1, m - 1]);
           else {
             const bilgi = duzTaban.get(pl.gk.id + '>' + pl.ck.id);
@@ -248,6 +343,8 @@
             const anaGiris = ana.includes(c.giris.yol.id);
             c.oncelik = anaGiris ? (c.donus === 'sol' ? 2 : 3) : 1;
           } else c.oncelik = 2;
+          // göbeğe iki şeritten giriş: soldaki şerit sağdakine yol verir (sağdan gelen önceliği)
+          if (d.ek.gobek && c.cikis.yol.ek.halka && !c.giris.yol.ek.halka) c.oncelik = 1 - 0.1 * c.giris.sira;
         }
         for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
           const c1 = B[i], c2 = B[j];
@@ -376,7 +473,7 @@
         if (d.giden.length) this.cikisNoktalari.push(d);
         if (d.gelen.length) this.varisNoktalari.push(d);
       }
-      this.binalar = this.harita.binalar || [];
+      this.binalar = binalariKirp(this.harita.binalar || [], this.gobekler);
       this.binaIzgara = new HS.Izgara(60);
       this.binalar.forEach((b, i) => this.binaIzgara.ekleKutu(b[0], b[1], b[2], b[3], b));
     }
