@@ -7,8 +7,9 @@
    şehri verir. Çıktı, harita/sehir.js ile aynı biçimdedir.
 
    KARAKTER (0–1): 0 = mahalle arası (küçük adalar, dar sokaklar, DUR ve
-   küçük göbekler, otoyol yok), 1 = otoyol ağırlıklı (büyük adalar, çok
-   şeritli bulvarlar, ışıklar, 2–3 otoyol kavşağı).
+   küçük göbekler, otoyol yok), 1 = otoyol ağırlıklı (büyük adalar, hızlı
+   bulvarlar, ışıklar, 2–3 otoyol kavşağı). Çift yönlü yollar her yönde
+   tek şeritlidir; çok şerit yalnız otoyolda.
    ===================================================================== */
 (function (g) {
   'use strict';
@@ -82,9 +83,10 @@
     const yerelAd = {};
     let okulVar = false;
     const kenarYaz = (e, id, a, b) => {
-      let ad, n = e.ana ? 2 : 1, hiz = e.ana ? hizAna : (k < 0.35 ? (r() < 0.5 ? 30 : 40) : (r() < 0.25 ? 40 : 50));
+      // çift yönlü yol her yönde tek şerit; bulvarı hızı ve ışıkları ayırır
+      let ad, hiz = e.ana ? hizAna : (k < 0.35 ? (r() < 0.5 ? 30 : 40) : (r() < 0.25 ? 40 : 50));
       const ek = {};
-      if (e.ana) ad = e.yatay ? satirAdi[e.j] : kolonAdi[e.i];
+      if (e.ana) { ad = e.yatay ? satirAdi[e.j] : kolonAdi[e.i]; ek.bulvar = true; }
       else {
         const anahtar = (e.yatay ? 'h' : 'v') + (e.yatay ? e.j : e.i);
         ad = yerelAd[anahtar] || (yerelAd[anahtar] = sokak());
@@ -92,7 +94,7 @@
       if (e.mahalle) { hiz = 30; ek.tirYasak = true; }
       else if (!e.ana && !okulVar && r() < 0.12) { hiz = 30; okulVar = true; ad += ' (okul bölgesi)'; }
       ek.ad = ad;
-      yol(id, a.id, b.id, n, n, hiz, ek);
+      yol(id, a.id, b.id, 1, 1, hiz, ek);
     };
 
     // --- AVM: bir yerel yatay kenarın ortasına sapak
@@ -120,18 +122,18 @@
     for (const j of bati) {
       const n = G[0][j], ana = anaSatir.has(j);
       dug(`BK${j}`, 0, n.y, 'giris', { ad: mahalle ? `Mahalle ${j + 1}` : `Batı ${j + 1}`, otomobil: Math.round((2 + 2 * (1 - k)) * 10) / 10, tir: mahalle && !ana ? 0 : 1 });
-      yol(`pb${j}`, `BK${j}`, n.id, ana ? 2 : 1, ana ? 2 : 1, mahalle && !ana ? 30 : 50, { ad: ana ? satirAdi[j] : (mahalle ? sokak() : 'Batı Yolu'), tirYasak: !!(mahalle && !ana) });
+      yol(`pb${j}`, `BK${j}`, n.id, 1, 1, mahalle && !ana ? 30 : 50, { ad: ana ? satirAdi[j] : (mahalle ? sokak() : 'Batı Yolu'), tirYasak: !!(mahalle && !ana), bulvar: ana });
     }
     let kapi = 0;
     for (const j of dogu) {
       const n = G[C - 1][j];
       dug(`LK${j}`, W, n.y, 'giris', { ad: `Liman Kapısı ${++kapi}`, otomobil: 0.8, tir: 7 });
-      yol(`pl${j}`, n.id, `LK${j}`, 2, 2, 50, { ad: 'Liman Yolu' });
+      yol(`pl${j}`, n.id, `LK${j}`, 1, 1, 50, { ad: 'Liman Yolu' });
     }
     if (!otoyol) for (let i = 0; i < C; i++) if (anaKolon.has(i) || r() < 0.3) {
       const n = G[i][0];
       dug(`KK${i}`, n.x, 0, 'giris', { ad: `Kuzey ${i + 1}`, otomobil: 3, tir: i < mahalle ? 0 : 1.5 });
-      yol(`pn${i}`, `KK${i}`, n.id, anaKolon.has(i) ? 2 : 1, anaKolon.has(i) ? 2 : 1, 50, { ad: kolonAdi[i] || 'Kuzey Yolu', tirYasak: i < mahalle });
+      yol(`pn${i}`, `KK${i}`, n.id, 1, 1, 50, { ad: kolonAdi[i] || 'Kuzey Yolu', tirYasak: i < mahalle, bulvar: anaKolon.has(i) });
     }
 
     // --- Otoyol (iki ayrı kol) ve göbekli otoyol kavşakları (rampalar göbeğe bağlanır)
@@ -174,7 +176,7 @@
         yol(`rb${n}`, I, `HEm${n}`, 1, 0, 60, { ad: 'Giriş rampası', ara: [[x + 48, 250], [x + 70, 222], [x + 110, 192]] });
         yol(`rc${n}`, `HWd${n}`, I, 1, 0, 60, { ad: 'Köprülü rampa', ara: [[x + 115, 128], [x + 65, 120], [x + 40, 140], [x + 32, 190], [x + 23, 214]], kopru: [0.54, 0.86] });
         yol(`rd${n}`, I, `HWm${n}`, 1, 0, 60, { ad: 'Köprülü rampa', ara: [[x - 23, 214], [x - 32, 190], [x - 40, 140], [x - 65, 120], [x - 98, 130]], kopru: [0.14, 0.46] });
-        yol(`bi${n}`, I, G[kv.i][0].id, 2, 2, 50, { ad: 'Otoyol bağlantısı' });
+        yol(`bi${n}`, I, G[kv.i][0].id, 1, 1, 50, { ad: 'Otoyol bağlantısı', bulvar: true });
       });
       E.push({ ad: 'OTOYOL D-100', x: W / 2, y: 118 });
     }
@@ -200,13 +202,13 @@
         else if (n === S.length - 1) dug(id, x, y, 'giris', { ad: 'Sahil Doğu', otomobil: 2, tir: 1.5 });
         else dug(id, x, y, 'oncelik', { ana: [`s${n - 1}`, `s${n}`] });
       });
-      for (const i of sahilKolon) yol(`vs${i}`, G[i][R - 1].id, `S${i}`, anaKolon.has(i) ? 2 : 1, anaKolon.has(i) ? 2 : 1, 50, { ad: kolonAdi[i] || sokak(), tirYasak: i < mahalle && !anaKolon.has(i) });
+      for (const i of sahilKolon) yol(`vs${i}`, G[i][R - 1].id, `S${i}`, 1, 1, 50, { ad: kolonAdi[i] || sokak(), tirYasak: i < mahalle && !anaKolon.has(i), bulvar: anaKolon.has(i) });
       E.push({ ad: 'SAHİL', x: W * 0.3, y: yC + 75 });
     } else {
       for (let i = 0; i < C; i++) if (anaKolon.has(i) || r() < 0.3) {
         const n = G[i][R - 1];
         dug(`GK${i}`, n.x, H, 'giris', { ad: `Güney ${i + 1}`, otomobil: 2.5, tir: i < mahalle ? 0 : 1.5 });
-        yol(`pg${i}`, n.id, `GK${i}`, anaKolon.has(i) ? 2 : 1, anaKolon.has(i) ? 2 : 1, 50, { ad: kolonAdi[i] || 'Güney Yolu', tirYasak: i < mahalle });
+        yol(`pg${i}`, n.id, `GK${i}`, 1, 1, 50, { ad: kolonAdi[i] || 'Güney Yolu', tirYasak: i < mahalle, bulvar: anaKolon.has(i) });
       }
     }
 
@@ -221,8 +223,8 @@
     const gobekKoyulabilir = (n, ys) => {
       if (!gobekIzin || ys.length < 3 || sehirGobek >= enCokGobek) return 0;
       if (n.j === 0 && kavsakKolon.has(n.i)) return 0;            // otoyol göbeğine çok yakın
-      const genis = ys.some(y => y[3] >= 2 || y[4] >= 2);
-      const R0 = genis ? 25 : 18;
+      const genis = ys.some(y => y[6] && y[6].bulvar);
+      const R0 = genis ? 22 : 18;
       // yollar arası açı ve komşu göbeğe uzaklık
       const acilar = ys.map(y => { const o = y[1] === n.id ? y[2] : y[1]; const p = D.find(d => d[0] === o) || null; const q = p ? [p[1], p[2]] : komsuKonum(o); return Math.atan2(q[1] - n.y, q[0] - n.x); }).sort((a, b) => a - b);
       for (let t = 0; t < acilar.length; t++) { const f = ((acilar[(t + 1) % acilar.length] - acilar[t]) + 2 * Math.PI) % (2 * Math.PI); if (f * R0 < 24 || f < 0.9) return 0; }
@@ -238,7 +240,7 @@
     };
     for (let i = 0; i < C; i++) for (let j = 0; j < R; j++) {
       const n = Object.assign({ i, j }, G[i][j]), ys = bagliYollar.get(n.id) || [];
-      const anaYol = ys.filter(y => y[3] >= 2 && y[4] >= 2);
+      const anaYol = ys.filter(y => y[6] && y[6].bulvar);
       if (r() < gobekOlas) { const R0 = gobekKoyulabilir(n, ys); if (R0) { gobekYaz(n, ys, R0); continue; } }
       let tip, ek = {};
       if (ys.length <= 2) { tip = 'oncelik'; ek.ana = ys.map(y => y[0]); }

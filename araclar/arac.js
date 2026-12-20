@@ -132,11 +132,26 @@
       const vK = Math.max(Math.max(r.vGiris, 2.5), Math.sqrt(2 * aK * Math.max(d, 0)));
       return { sure: this._sure(d, v, vK, aK), vK };
     }
+    // Dorsesi hâlâ önceki kavşağın kutusunda mı ve kutudan çıktıktan sonra rahat frenle durabilir mi?
+    _kutudan(S, v, d) {
+      const kalanKutu = this.uzunluk + 3 - S.serit.yolBasi;
+      return kalanKutu > 0 && d - kalanKutu > v * v / (2 * this.p.b) + 6;
+    }
     // Rezervasyon takibi: tGiris anında çizgide, vGiris hızıyla olacak "sanal araç"ı izle.
     // Bekleyen araç, kalkıp tam zamanında varacağı an kalkar (izin saati kaymasın, geç kalmasın).
     _rezTakip(v, d, r, t) {
       const D = r.tGiris - t;
       const vg = Math.max(r.vGiris, 2.5);
+      // Erken mi? Hızımı korursam izin saatinden önce çizgide olurum: ŞİMDİ rahat frenle vc'ye inip
+      // vc ile giderim, tam saatinde varırım:  (v-vc)/b + (d - (v²-vc²)/2b)/vc = D
+      //   →  vc = v - bD + √(b²D² - 2b(vD - d)).  Kök yoksa rahat frenle bile erken: çizgide durup bekler.
+      if (D > 0.2 && d > 1 && v * D > d + 1) {
+        const b = this.p.b, disk = b * b * D * D - 2 * b * (v * D - d);
+        const vc = disk >= 0 ? v - b * D + Math.sqrt(disk) : 0;
+        if (vc >= 1.5) return M.sinirla((vc - v) * 1.5, -b * 1.6, this._azamiIvme(v));
+        const ai = this._dur(v, d - 0.8);
+        return ai === Infinity ? Math.min(0, (Math.sqrt(2 * 0.45 * b * Math.max(d - 1, 0)) - v) * 1.2) : ai;
+      }
       const dRef = vg * Math.max(D, 0);          // sanal aracın çizgiye uzaklığı
       const hata = d - dRef;                      // + : geride kaldım, hızlan
       let vHedef = vg + 0.6 * hata;
@@ -199,10 +214,13 @@
         this.hizLimiti = h;
       }
       if (!S.serit.baglantida && this._oncekiBaglantida) {
-        this._isikBildirildi = false; this.saridaGecti = false; this.durduBurada = false; this.secim = null; this.hedefSira = null; this.sinyalKullan = this.r() < this.p.sinyal; this.beklemeBas = null;
+        // cep ayrılması kavşak değildir: seçim, sarıda geçme kararı ve izin cebin bitimindeki kavşağa kadar sürer
+        if (!this._cepBaglantisi) {
+          this._isikBildirildi = false; this.saridaGecti = false; this.durduBurada = false; this.secim = null; this.hedefSira = null; this.sinyalKullan = this.r() < this.p.sinyal; this.beklemeBas = null;
+        }
         if (this.rez && this.rez.kavsakOdo < this.odometre + 2) this.rez = null;   // sıradaki kavşağın izni kalır
       }
-      this._oncekiBaglantida = S.serit.baglantida;
+      this._oncekiBaglantida = S.serit.baglantida; this._cepBaglantisi = !!S.serit.cepBaglantisi;
       this._yolBasi = S.serit.yolBasi;
 
       const v = S.hiz;
@@ -224,8 +242,8 @@
       if (this.bagli && this.hk && this.hk.onde) {
         const yas = t - this.hk.t;
         const m = this.hk.onde.mesafe - (this.odometre - this.hk.alOdo) + this.hk.onde.hiz * yas;
-        // kavşağın içindeyken uzaktaki kuyruk için yavaşlamaz: önce kavşağı boşaltır (izin penceresi kaçmasın)
-        if (yas < 1.0 && m > this.menzil * 0.7 && !S.serit.baglantida && (!S.onde || m > S.onde.mesafe + 15)) birak(this._takip(v, this.hk.onde.hiz, m, v0, this.p.T, this.hk.onde.ivme), 'Merkez: ileride kuyruk');
+        // kavşağın içindeyken (dorsesi dahil) uzaktaki kuyruk için yavaşlamaz: önce kavşağı boşaltır
+        if (yas < 1.0 && m > this.menzil * 0.7 && !S.serit.baglantida && S.serit.yolBasi > this.uzunluk + 3 && (!S.onde || m > S.onde.mesafe + 15)) birak(this._takip(v, this.hk.onde.hiz, m, v0, this.p.T, this.hk.onde.ivme), 'Merkez: ileride kuyruk');
       }
       // Nezaket: önüme girmek isteyene yer aç
       if (!S.serit.baglantida) for (const k of S.kaynasanlar) {
@@ -263,13 +281,14 @@
     _kavsak(S, t, v, v0) {
       const K = S.kavsak;
       const sonuc = {};
-      if (S.serit.baglantida) {
+      if (S.serit.baglantida && !(S.serit.cepBaglantisi && K)) {
         this.sinyal = this.secim && this.secim.donus !== 'duz' && this.sinyalKullan ? this.secim.donus : null;
         // Kutunun içinde: yolumu kesmek üzere olan araç varsa dur (son savunma)
         // Kutunun içinde durmak başka yolları tıkar: ancak çatışma noktasından ÖNCE durabiliyorsam dur
         for (const k of S.catisanlar) {
           if (k.tip === 'birlesme' || k.benimMesafe <= 1.5) continue;
-          const t1 = k.benimMesafe / Math.max(v, 1), t1c = t1 + (this.uzunluk + 1) / Math.max(v, 2);
+          const aa = Math.max(0.4, Math.min(this._azamiIvme(v), this.p.a)), vg = Math.max(v, 6);
+          const t1 = this._sure(k.benimMesafe, v, vg, aa), t1c = this._sure(k.benimMesafe + this.uzunluk + 1, v, vg, aa);
           if (!(t1 < k.cikis + 0.3 && t1c > k.varis - 0.3)) continue;
           if (!(k.kutuda && k.varis < 0.3)) continue;      // nokta şu an doluysa
           const d = k.benimMesafe - 1.5;
@@ -277,6 +296,12 @@
             const ai = this._dur(v, d);
             if (ai < (sonuc.ivme === undefined ? Infinity : sonuc.ivme)) { sonuc.ivme = ai; sonuc.neden = 'Kavşak içinde yol veriyor'; }
           }
+        }
+        // Cep ayrılmasının üstünde: asıl kavşağa hazırlık sürer
+        // (rezervasyonda: cep ayrılmasının üstünde de izin saatini izle)
+        if (S.serit.cepBaglantisi && this.rezervasyonModu && this.rez && !this.rez.serbest) {
+          const dK = this.rez.kavsakOdo - this.odometre, D = this.rez.tGiris - t;
+          if (dK > 3 && D > 0.3) { const ai = this._rezTakip(v, dK, this.rez, t); if (ai < (sonuc.ivme === undefined ? Infinity : sonuc.ivme)) { sonuc.ivme = ai; sonuc.neden = `İzinli geçiş: ${D.toFixed(1)} sn sonra`; } }
         }
         // Rezervasyon: kavşağın içindeyken sıradaki kavşak için izni şimdiden iste (göbekte halka parçaları kısa)
         if (this.rezervasyonModu && this.hk && this.hk.kavsakMesafe != null && this.hk.kavsakTip !== 'giris' && t - this.hk.t < 1.0) {
@@ -287,15 +312,18 @@
         return sonuc;
       }
       // Rezervasyon modunda: kavşak henüz görünmese de merkezin verdiği mesafeyle erkenden izin iste
+      // (sola dönüş cebinin başı kavşak değildir: hem kamera hem merkez mesafeyi cebin bitimindeki asıl kavşağa verir)
       if (this.rezervasyonModu && (!K || K.tip !== 'giris')) {
         let dK = K ? K.mesafe : null, aci = null;
-        if (!K && this.hk && this.hk.kavsakMesafe != null && this.hk.kavsakTip !== 'giris') dK = this.hk.kavsakMesafe - (this.odometre - this.hk.alOdo);
+        if (!K && this.hk && this.hk.kavsakMesafe != null && this.hk.kavsakTip !== 'giris' && t - this.hk.t < 2.5) dK = this.hk.kavsakMesafe - (this.odometre - this.hk.alOdo);
         const m = this._manevra(dK);
         aci = this.secim ? this.secim.aci : (m ? m.aci : null);
         if (dK !== null && dK < 420 && aci !== null) this.talep = { mesafe: dK, aci, odo: this.odometre };
         if (!K && dK !== null && dK > 5 && this._rezBunun(dK, null) && !this.rez.serbest) {
           const D = this.rez.tGiris - t;
-          if (D > 0.3) { const ai = this._rezTakip(v, dK, this.rez, t); if (ai < 0) { sonuc.ivme = ai; sonuc.neden = `İzinli geçiş: ${D.toFixed(1)} sn sonra`; } }
+          // dorsesi önceki kavşaktaysa ve kutudan çıktıktan sonra da rahat durabilecekse yavaşlamayı ertele (kavşağı tıkamasın)
+          const kutudan = this._kutudan(S, v, dK);
+          if (D > 0.3 && !kutudan) { const ai = this._rezTakip(v, dK, this.rez, t); if (ai < 0) { sonuc.ivme = ai; sonuc.neden = `İzinli geçiş: ${D.toFixed(1)} sn sonra`; } }
         }
       }
       if (!K) { this.secim = null; return sonuc; }
@@ -315,9 +343,17 @@
         const vd = Math.min(sec.hiz * this.p.hizCarpani, Math.sqrt(this.spec.yanalIvme * Math.min(sec.R, 400)));
         if (v > vd) { const ai = (vd * vd - v * v) / (2 * Math.max(K.mesafe - 1, 1)); if (ai < -this.p.b * 0.3 && ai < ivme) { ivme = ai; neden = 'Dönüş için yavaşlıyor'; } }
       }
-      const durAt = (n) => { const ai = this._dur(v, K.mesafe - 0.8); if (ai < ivme) { ivme = ai; neden = n; } else if (ai === Infinity && !neden) neden = n; };
-      const durabilir = v * v / (2 * this.p.b) < K.mesafe - 1;
-      const acilDurabilir = v * v / (2 * this.spec.acilFren * 0.6) < K.mesafe - 0.5;
+      let durIstendi = false;
+      const durAt = (n) => { durIstendi = true; const ai = this._dur(v, K.mesafe - 0.8); if (ai < ivme) { ivme = ai; neden = n; } else if (ai === Infinity && !neden) neden = n; };
+      // (çizgide duran/emekleyen araç her zaman durabilir: K.mesafe çizgide ~0,2 m olduğu için ayrıca bakılır)
+      const durabilir = v < 1.5 || v * v / (2 * this.p.b) < K.mesafe - 1;
+      const acilDurabilir = v < 1.5 || v * v / (2 * this.spec.acilFren * 0.6) < K.mesafe - 0.5;
+      // Çizgide duramıyorsa son çare: çatışma noktasından önce durabiliyorsa kutunun içinde orada dur
+      const noktadaDur = (c) => {
+        const k = this._catismaK; if (!k || !(k.benimMesafe > 2.5)) return;
+        const dC = k.benimMesafe - 2;
+        if (v * v / (2 * this.spec.acilFren * 0.85) < dC) { const ai = this._dur(v, dC); if (ai < ivme) { ivme = ai; neden = c; } }
+      };
 
       if (!sec) {
         if (this.hedefSira === null) durAt('Yol arıyor'); else neden = 'Dönüş şeridine geçmeye çalışıyor';
@@ -338,7 +374,8 @@
           const gecKalir = D < -0.6 && (K.mesafe > 1.5 || v < 2);
           if (gecKalir && acilDurabilir) { this.rez = null; this._olay('rezIptal', { mesafe: K.mesafe }); durAt('Geç kaldı, sırası korunarak yeni saat istiyor'); }
           else {
-            const ai = this._rezTakip(v, K.mesafe, r, t);
+            let ai = this._rezTakip(v, K.mesafe, r, t);
+            if (this._kutudan(S, v, K.mesafe)) ai = Math.max(ai, 0);   // önce önceki kavşağı boşalt
             if (ai < ivme) { ivme = ai; neden = D > 0.2 ? (K.gobek && !r.gobek ? `Göbektekilere yol veriyor: ${D.toFixed(1)} sn sonra girecek` : `İzinli geçiş: ${D.toFixed(1)} sn sonra`) : (K.gobek && r.gobek ? 'Göbekte, geçiş hakkı onda' : 'İzinle geçiyor'); }
             if (K.mesafe < 3 && v < 2 && D > this._kalkis(K.mesafe, v, r).sure + 0.15) durAt(K.gobek ? 'Göbeğe girmek için sırasını bekliyor' : 'İzin saatini bekliyor');
           }
@@ -347,11 +384,17 @@
         }
       } else if (tip === 'isik') {
         if (K.isik === 'kirmizi') { if ((acilDurabilir && !this.saridaGecti) || v < 3) durAt('Kırmızı ışık'); else if (this.saridaGecti) neden = 'Sarıda geçiyor'; }
-        else if (K.isik === 'sari') { if (durabilir && !this.saridaGecti) durAt('Sarı ışık: duruyor'); else this.saridaGecti = true; }
+        else if (K.isik === 'sari') {
+          // hive aracı sarının ne kadar süreceğini merkezden bilir: sarı bitmeden çizgiyi geçemeyecekse ve
+          // biraz sert frenle de olsa durabiliyorsa durur (ikilem bölgesi)
+          const yetisir = this.bagli && K.isikKalan != null && K.mesafe / Math.max(v, 1) < K.isikKalan - 0.3;
+          const durur = durabilir || (this.bagli && !yetisir && v * v / (2 * this.spec.acilFren * 0.5) < K.mesafe - 1);
+          if (durur && !this.saridaGecti) durAt('Sarı ışık: duruyor'); else this.saridaGecti = true;
+        }
         else this.saridaGecti = false;
         if (K.isik !== 'kirmizi' && (K.isik !== 'sari' || !durabilir)) {
           const c = this._catisma(S, v, sec, false);
-          if (c && acilDurabilir) durAt(c);
+          if (c) { if (acilDurabilir) durAt(c); else noktadaDur(c); }
           if (this.bagli && this.hk && this.hk.isikTavsiye) neden = neden || 'Yeşil dalga hızında';
         }
       } else if (tip === 'dur') {
@@ -360,7 +403,8 @@
         if (!this.durduBurada) durAt('DUR levhası');
         else {
           const bekleme = t - this.durmaZamani;
-          const once = S.durBekleyenler.some(b => b.durmaZamani < this.durmaZamani - 0.4);
+          // önce duran önce geçer; neredeyse aynı anda durduysak sağdaki önce geçer (KTK: sağdan gelene yol ver)
+          const once = S.durBekleyenler.some(b => b.durmaZamani < this.durmaZamani - 1.0 || (Math.abs(b.durmaZamani - this.durmaZamani) <= 1.0 && b.aci < -Math.PI / 4 && b.aci > -3 * Math.PI / 4));
           if (once && bekleme < 7) durAt(tip !== K.tip ? 'Işık arızalı: sırasını bekliyor' : 'DUR: sırasını bekliyor');
           else { const c = this._catisma(S, v, sec, false, true); if (c) durAt(c); }
         }
@@ -372,6 +416,7 @@
         let c = this._catisma(S, v, sec, false, false, sabirsiz);
         if (c && K.gobek && sec.oncelik <= 1) c = c === 'Kavşaktaki araca yol veriyor' ? c : 'Göbektekine yol veriyor';
         if (c && acilDurabilir) durAt(c);
+        else if (c) noktadaDur(c);
         else if (sec.oncelik === 1 && K.mesafe < 40 && !this.bagli) {
           // tali yoldan ana yola: görüş kısıtlı, yaklaşırken yavaşla
           const vy = 4 + K.mesafe * 0.25;
@@ -390,6 +435,11 @@
     // sabirsiz: çizgide uzun beklemiş araç (çoğunlukla tır), önce varacağı ve karşıdakinin
     // rahatça yavaşlayabileceği boşluğu kabul eder (gerçekte de tır burnunu sokar, ötekiler yavaşlar).
     _catisma(S, v, sec, rezervasyon, durKavsagi, sabirsiz) {
+      const r = this._catisma0(S, v, sec, rezervasyon, durKavsagi, sabirsiz);
+      if (!r) this._catismaK = null;
+      return r;
+    }
+    _catisma0(S, v, sec, rezervasyon, durKavsagi, sabirsiz) {
       const liste = S.catisanlar.slice();
       if (this.bagli && this.hk && this.hk.catisanlar && t_taze(this.hk, S.t)) {
         const var_ = new Set(liste.map(k => k.id));
@@ -400,6 +450,8 @@
         if (rezervasyon && !k.kutuda) continue;           // rezervasyonda merkez ayırır; yine de kutudakine bak
         if (!k.kutuda && k.isik === 'kirmizi' && (k.durdu || k.hiz < 1)) continue;
         if (durKavsagi && !k.kutuda && k.durdu) continue;
+        // DUR kavşağı: kendi çizgisinde durmuş ve kalkmış (yavaşça çizgiden çıkan) araç sırasını almıştır
+        if (durKavsagi && !k.kutuda && k.cizgiye !== undefined && k.cizgiye < 6 && k.hiz > 0.3 && this._sure(Math.max(0, k.benimMesafe), v, 6, 1.5) < k.cikis + 1.5) { this._catismaK = k; return 'DUR: önce kalkana yol veriyor'; }
         const d1 = Math.max(0, k.benimMesafe);
         const vg = Math.max(v, Math.min(sec.hiz, Math.sqrt(this.spec.yanalIvme * Math.min(sec.R, 400))));
         const aa = Math.max(Math.min(amax, this.p.a), 0.4);
@@ -407,6 +459,7 @@
         const t1c = this._sure(d1 + this.uzunluk + 2, v, vg, aa);
         const marj = rezervasyon ? 0.25 : this.p.aralikKabul / 2;
         if (!(t1 < k.cikis + marj && t1c > k.varis - marj)) continue;
+        this._catismaK = k;
         if (k.kutuda) return 'Kavşaktaki araca yol veriyor';
         // Birleşme (göbeğe giriş, rampa): karşıdaki arkama rahatça takılabiliyorsa önce girerim;
         // kesişmedeki gibi tamamen geçip gitmemi beklemesi gerekmez.

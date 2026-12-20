@@ -59,10 +59,12 @@ Her dosyanın başında Türkçe açıklama var. Bir dosyayı değiştirince say
 - Tipler: `isik` (trafik ışığı), `dur` (dört yönlü DUR), `oncelik` (ana yol öncelikli; `ana: ['yol1','yol2']`), `gobek` (göbekli kavşak; `r: 28` halka yarıçapı), `giris` (araçların doğduğu ve gittiği kapı; `otomobil` ve `tir` ağırlıkları).
 - Göbek için yalnızca merkez düğümünü yazman yeter: `['P2', 1760, 900, 'gobek', { r: 28, ad: 'Liman Göbeği' }]`. Ona bağlanan yollar halkaya kendiliğinden bağlanır.
 
-**Yol:** `['c560_1', 'B1', 'B2', 2, 2, 50, { ad: 'İstiklal Caddesi' }]`
+**Yol:** `['c560_1', 'B1', 'B2', 1, 1, 50, { ad: 'İstiklal Caddesi' }]`
 - Sırasıyla: id, başlangıç, bitiş, A→B şerit sayısı, B→A şerit sayısı, hız sınırı.
 - Tek yönlü yol için B→A şerit sayısını 0 yap.
-- Ek ayarlar: `ara: [[x,y],...]` kıvrım noktaları, `tirYasak: true`, `tirHiz: 40`, `kopru: [0.3, 0.7]` köprü olan kısım.
+- **Çift yönlü yol her yönde tek şerittir** (bir gidiş, bir geliş). Fazlasını yazarsan 1 sayılır. Çok şerit yalnız tek yönlü yolda olur (otoyol kolu, rampa). Böylece şehirde iki şerit tek şeride sıkışmaz, kimse şerit değiştirmek için beklemez.
+- **Sola dönüş cebi kendiliğinden açılır:** çift yönlü düz bir yol ışıklı, öncelikli ya da DUR kavşağına (en az 3 yol) varıyorsa, son 35 metresinde ikinci bir şerit açılır. Sola dönen bu şeride geçip bekler; düz gidenin önünü kesmez. Cep bir kavşak değildir: araçlar cebin bitimindeki asıl kavşağı görür, levhasına ve ışığına ona göre uyar. Kısa yolda cep yalnız önemli uçta açılır. İstemezsen yola `cepYok: true` yaz.
+- Ek ayarlar: `ara: [[x,y],...]` kıvrım noktaları, `tirYasak: true`, `tirHiz: 40`, `kopru: [0.3, 0.7]` köprü olan kısım, `cepYok: true`.
 
 Örnek: Lale Sokak'ı tırlara kapatmak için o satırın sonuna `tirYasak: true` ekle. Yeni bir kavşak için önce düğümü, sonra ona bağlanan yolları yaz.
 
@@ -88,7 +90,10 @@ Hive'ın üstünlüğü tek bir haritaya özgü mü, diye bakmak için aynı kar
 
 ## Kavşak kuralları
 
-- **Göbekli kavşak (KTK md. 57):** göbeğe gelen sürücü göbeğin içindekine yol verir. Girişte sıra önce gelenindir. İki şeritten gelen girişte soldaki şerit sağdakine yol verir. Uzun bekleyen tır, karşıdaki rahatça yavaşlayabilecekse burnunu sokar (gerçekte de böyle olur).
+- **Göbekli kavşak (KTK md. 57):** göbeğe gelen sürücü göbeğin içindekine yol verir. Girişte sıra önce gelenindir. Uzun bekleyen tır, karşıdaki rahatça yavaşlayabilecekse burnunu sokar (gerçekte de böyle olur).
+- **Karşıdan gelen:** yolda karşı yön hiç beklenmez; her yönün kendi şeridi var. Kavşakta karşılıklı sola dönenler aynı anda döner (kavşak kutusu buna göre geniş, dönüş yolları çember yayı).
+- **Işıklı kavşakta yeşilde kimse karşıdan geleni beklemez:** karşılıklı iki yolda da sola dönüş cebi varsa önce düz ve sağa gidenler, sonra sola dönenler kendi korumalı fazında yeşil yakar. Yalnız birinde cep varsa iki yön ayrı ayrı yeşil yakar. Yeşil yanınca çizgideki araç, kutudan hâlâ çıkmakta olan araç (yavaş tır) varsa onu bekler.
+- **Işıksız öncelikli kavşakta** karşıdan düz gelene yalnız sola dönen yol verir (KTK); hive'da bu sırayı merkez verir.
 - **Hive, ışıksız:** merkez her kavşakta aynı kuralla sıra verir. Önce kavşağın içindekiler, sonra göbekteki araçlar, sonra ilk izin isteyen. Geç kalıp iznini kaybeden araç sırasını kaybetmez. Kimseyle kesişmeyen hareketler (otoyolda ayrılma, göbekten çıkış) izin beklemez. Çıkış şeridinde yer yoksa izin ertelenir; böylece kimse kavşağın içinde kalıp tıkamaz.
 - **Uzun araçlar:** dorsesi henüz kavşaktan çıkmamış tır, yanındaki ayrılan şeritteki araçlar tarafından da öndeki araç sayılır.
 
@@ -145,8 +150,9 @@ Tek koşu tek tohumdur. Sağlam sonuç için birkaç farklı tohumla tekrarla. S
 - **Araç takibi:** ACC modeli (IDM + sabit ivme sezgisi). IDM'in, araya giren araçta aşırı fren yapma sorununu giderir.
 - **Şerit değiştirme:** MOBIL benzeri. Kazanç, arkadakine verilen rahatsızlık ve nezaket katsayısı hesaba katılır. Tırlar 3+ şeritli yolda en sol şeride geçmez.
 - **Kavşak:** her kavşak bağlantısının çatışma noktaları haritadan hesaplanır. Araçlar kameralarıyla gördükleri araçların sinyalinden niyetlerini tahmin eder. Hive araçları niyeti merkezden kesin bilir.
-- **Işıksız kavşak:** merkez, her çatışma noktasında araçların bulunacağı zaman pencerelerini ayırır (0,8 sn pay, tırda 1,2 sn) ve çakışmayan en erken giriş saatini verir. Pencere başı aracın en hızlı, sonu en yavaş olası kalkışıyla hesaplanır. Sıra kuralı yukarıda (Kavşak kuralları). Araç sanal bir öncü aracı izleyerek o saatte çizgide olur; çizgide bekleyen araç tam zamanında varacağı an kalkar.
+- **Işıksız kavşak:** merkez, her çatışma noktasında araçların bulunacağı zaman pencerelerini ayırır (0,8 sn pay, tırda 1,2 sn) ve çakışmayan en erken giriş saatini verir. Pencere başı aracın en hızlı, sonu en yavaş olası kalkışıyla hesaplanır. Sıra kuralı yukarıda (Kavşak kuralları). Hızını korursa erken varacak araç hemen rahat frenle gereken hıza iner ve o hızla gider, tam saatinde çizgide olur; çizgide bekleyen araç tam zamanında varacağı an kalkar. Tır otoyol birleşmesinde düz giderken yavaşlamaz; dönüşte kavşak içi hızı 9 m/s ile sınırlı.
 - **Göbek:** `gobek` düğümü, bağlanan yollar arasında tek yönlü halka parçalarına açılır. Her bağlantı noktası ana yolu halka olan bir öncelik kavşağıdır.
+- **Sola dönüş cebi:** yol ağı kurulurken yolun kavşağa yakın ucu ayrı bir parça olur (`~ka`/`~kb`), arada `cep` düğümü vardır. Algılama ve merkez bu düğümü atlar; araç asıl kavşaktaki çıkışını seçer, dünya onu cep ayrılmasında o çıkışa giden şeride geçirir. Yaklaşan trafiğe bakarken cebin gerisindeki yol parçası da görülür.
 - **Fizik:** şerit üzerinde hareket, aktüatör gecikmesi, motor gücüyle sınırlı ivme. Çarpışma 2B gövdelerle (tır 3 parça) gerçekten kontrol edilir. Yani çarpışmalar kurguyla engellenmez; yanlış karar gerçekten kazaya döner.
 - **Enerji:** yuvarlanma direnci + hava direnci + ivme. Frenle geri kazanım ve yardımcı yük dahil. Konvoyda arkadaki tır daha az hava direnci görür.
 
@@ -155,6 +161,7 @@ Tek koşu tek tohumdur. Sağlam sonuç için birkaç farklı tohumla tekrarla. S
 - Görüntü 2B ve sadedir; teknik ayrıntıya odaklanmak için bilerek böyle.
 - Araçlar şerit merkezinde ilerler; direksiyon dinamiği yok. Şerit değiştirme yanal geçişle modellenir.
 - Yaya, bisiklet, yokuş yok. Göbekler tek şeritlidir.
+- Işık süreleri sabittir, talebe göre uzamaz. Korumalı sola dönüş fazı yeşilin yaklaşık üçte biri kadardır; yoğun kavşakta sola dönen bir iki döngü bekleyebilir.
 - Merkez tek bir sunucu kabul edilir. Merkezin çökmesi "Ağı kes" ile denenebilir.
 
 ## Testler

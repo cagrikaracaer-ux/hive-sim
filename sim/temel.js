@@ -186,8 +186,11 @@
   HS.bezier = function (x0, y0, a0, x3, y3, a3, adet) {
     const L = Math.hypot(x3 - x0, y3 - y0);
     const donus = Math.abs(M.aciFark(a0, a3));
-    // Neredeyse düz bağlantılarda (rampa birleşmesi) başlangıç kolu kısa tutulur: yan şeride taşmaz
-    const k0 = L * (donus < 0.5 ? 0.18 : 0.45), k3 = L * (donus < 0.5 ? 0.42 : 0.45);
+    // Neredeyse düz bağlantılarda (rampa birleşmesi) başlangıç kolu kısa tutulur: yan şeride taşmaz.
+    // Dönüşlerde kollar çember yayına göre: dönüş yolu kavşağın ortasına taşmaz, karşılıklı
+    // sola dönenlerin yolları kesişmez.
+    const yay = donus < 0.5 ? 0 : (2 / 3) * Math.tan(donus / 4) / Math.max(0.2, Math.sin(donus / 2));
+    const k0 = L * (donus < 0.5 ? 0.18 : yay), k3 = L * (donus < 0.5 ? 0.42 : yay);
     const x1 = x0 + Math.cos(a0) * k0, y1 = y0 + Math.sin(a0) * k0;
     const x2 = x3 - Math.cos(a3) * k3, y2 = y3 - Math.sin(a3) * k3;
     const n = adet || 14, pts = [];

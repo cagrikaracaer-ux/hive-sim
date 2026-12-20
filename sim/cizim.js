@@ -164,11 +164,11 @@
       const L = e.uzunluk, W = e.genislik;
       const buyut = k < 1.2 ? Math.min(4, 1.5 / k) : 1;
       if (e.olayTip === 'calisma') {
-        if (buyut > 1) c.scale(1, buyut * 0.7);
+        if (buyut > 1) c.scale(1, Math.min(buyut * 0.7, 3.0 / W));
         c.fillStyle = '#ff9f1a'; c.fillRect(-L / 2, -W / 2, L, W);
         c.fillStyle = '#ffffff'; for (let x = -L / 2; x < L / 2; x += 6) c.fillRect(x, -W / 2, 2, W);
       } else {
-        if (buyut > 1) c.scale(buyut, buyut * 0.8);
+        if (buyut > 1) c.scale(buyut, Math.min(buyut * 0.8, 3.0 / W));
         if (e.olayTip === 'kaza') {
           c.fillStyle = RENK.kaza;
           c.fillRect(-L / 2, -W / 2, L * 0.46, W);
@@ -188,8 +188,9 @@
       c.save();
       c.translate(a.x, a.y); c.rotate(a.aci);
       // uzaktan bakınca araçlar kaybolmasın: küçük ölçekte büyüterek çiz
+      // genişlik şerit aralığını (3,5 m) aşmasın: yan yana / karşılıklı araçlar üst üste binmiş görünmesin
       const buyut = k < 1.2 ? Math.min(4, 1.5 / k) : 1;
-      if (buyut > 1) c.scale(buyut, buyut * 0.8);
+      if (buyut > 1) c.scale(buyut, Math.min(buyut * 0.8, 3.0 / a.genislik));
       const L = a.uzunluk, Wd = a.genislik;
       const sp = a.spec;
       c.fillStyle = a.kaza ? RENK.kaza : (sp.renk[a.surucu] || '#ccc');

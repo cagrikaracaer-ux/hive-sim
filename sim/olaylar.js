@@ -117,7 +117,11 @@
       const D = this.D, T = HS.OLAY_TIPLERI[o.tip];
       o.durum = 'aktif';
       let olur = true;
-      if (T.yer === 'serit') olur = this._engelKoy(o);
+      if (T.yer === 'serit') {
+        olur = this._engelKoy(o);
+        // şerit şu an araçlarla dolu: birkaç saniye sonra yeniden dene (araç dibinde engel belirmesin)
+        if (olur === 'bekle') { o.durum = 'bekliyor'; o.deneme = (o.deneme || 0) + 1; if (o.deneme <= 30) { o.bas = D.t + 2; return; } olur = false; }
+      }
       else if (o.tip === 'kapatma') {
         const b = this._yolBul(o);
         if (b) { b.yol.kapaliSayac = (b.yol.kapaliSayac || 0) + 1; b.yol.kapali = true; o._yol = b.yol; o.x = b.yol.cizgi.konum(b.yol.cizgi.uzunluk / 2).x; o.y = b.yol.cizgi.konum(b.yol.cizgi.uzunluk / 2).y; } else olur = false;
@@ -147,16 +151,29 @@
       else sec = [seritler[Math.max(0, Math.min(seritler.length - 1, +o.serit))]];
       if (o.tip === 'kaza' && o.serit === undefined && seritler.length > 1) sec = seritler.slice(0, 2);
       const uz = o.tip === 'calisma' ? 60 : o.tip === 'kaza' ? 9 : 5;
+      let kondu = 0;
       for (const L of sec) {
         let s = Math.max(uz + 5, Math.min(L.uzunluk - 8, (o.konum === undefined ? 0.5 : o.konum) * L.uzunluk));
-        // üstünde araç varsa biraz ileri/geri kaydır
+        let dolu = true;
+        // üstünde araç varsa ya da gelen araç duramayacak kadar yakınsa biraz ileri/geri kaydır
+        // (olay aracın burnunun dibinde belirmesin: gerçek arıza/kaza da önündekine fren mesafesi bırakır)
+        const yakin = (n, bosluk) => !n.sabit && bosluk > -1 && bosluk < n.hiz * n.hiz / 6 + n.hiz * 0.6 + 4;
         for (let k = 0; k < 10; k++) {
           const lst = D.listeler.get(L) || [];
-          const dolu = lst.some(n => !n.sabit && n.s > s - uz - 1 && n.s - n.uzunluk < s + 1);
+          dolu = lst.some(n => !n.sabit && ((n.s > s - uz - 1 && n.s - n.uzunluk < s + 1) || (n.s <= s - uz - 1 && yakin(n, s - uz - n.s))));
+          if (!dolu) for (const c of L.girisler) for (const n of (D.listeler.get(c) || [])) if (n.serit === c && yakin(n, (c.uzunluk - n.s) + s - uz)) dolu = true;
+          // burnu şeritten çıkmış uzun aracın dorsesi hâlâ şeritteyse
+          if (!dolu) for (const c of L.cikislar) for (const [l, ofs] of [[c, L.uzunluk], [c.cikis, L.uzunluk + c.uzunluk]]) for (const n of (D.listeler.get(l) || [])) {
+            if (n.sabit || n.serit !== l) continue;
+            const arka = ofs + n.s - n.uzunluk;
+            if (arka < L.uzunluk && arka < s + 1 && ofs + n.s > s - uz - 1) dolu = true;
+          }
           if (!dolu) break;
           s += (k % 2 ? -1 : 1) * 12 * (k + 1);
           s = Math.max(uz + 5, Math.min(L.uzunluk - 8, s));
         }
+        if (dolu) continue;   // bu şeritte araçların dibinde olmayan yer yok
+        kondu++;
         const id = 'O' + (++D.engelSayac);
         const e = { id, tip: 'engel', sabit: true, olayTip: o.tip, serit: L, s, hiz: 0, ivme: 0, uzunluk: uz, genislik: o.tip === 'calisma' ? 2.9 : 2.6, kat: 0, x: 0, y: 0, aci: 0 };
         const p = L.cizgi.konum(s - uz / 2); e.x = p.x; e.y = p.y; e.aci = p.aci;
@@ -165,7 +182,7 @@
         o.nesneler.push(id);
         o.x = e.x; o.y = e.y;
       }
-      return true;
+      return kondu ? true : 'bekle';
     }
 
     _bitir(o) {

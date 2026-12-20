@@ -70,6 +70,60 @@
   }
   HS.gobekleriAc = gobekleriAc;
 
+  /* SOLA DÖNÜŞ CEBİ: çift yönlü (her yönde tek şeritli) düz yol bir kavşağa
+     varmadan ~35 m önce ikiye ayrılır: sağda düz/sağa giden şerit, solda
+     sola dönecekler için cep. Sola dönen karşıdan geleni cebinde bekler,
+     arkasındakileri tutmaz. Yolun ortası kendi adıyla kalır (olaylar onu bulur). */
+  const CEP = 35;
+  function cepleriAc(h) {
+    const dug = new Map(h.dugumler.map(d => [d[0], d]));
+    const yolSay = new Map();
+    for (const y of h.yollar) for (const id of [y[1], y[2]]) yolSay.set(id, (yolSay.get(id) || 0) + 1);
+    const kavsak = (id) => { const d = dug.get(id); return !!d && ['isik', 'oncelik', 'dur'].includes(d[3]) && !(d[4] && (d[4].gobek || d[4].cep)) && yolSay.get(id) >= 3; };
+    const dugumler = h.dugumler.slice(), yollar = [], adDegis = new Map();   // düğüm → (eski yol id → yeni yol id)
+    const degis = (dId, eski, yeni) => { if (!adDegis.has(dId)) adDegis.set(dId, new Map()); adDegis.get(dId).set(eski, yeni); };
+    for (const y of h.yollar) {
+      const [id, a, b, nAB, nBA, hiz, ek0] = y;
+      const ek = ek0 || {};
+      if (!(nAB > 0 && nBA > 0) || (ek.ara && ek.ara.length) || ek.halka || ek.cepYok) { yollar.push(y); continue; }
+      const A = dug.get(a), B = dug.get(b);
+      if (!A || !B) { yollar.push(y); continue; }
+      const L = Math.hypot(B[1] - A[1], B[2] - A[2]), ux = (B[1] - A[1]) / L, uy = (B[2] - A[2]) / L;
+      const pay = CEP + 12, onem = (id2) => ({ isik: 3, oncelik: 2, dur: 1 })[dug.get(id2)[3]] || 0;
+      let cepA = kavsak(a), cepB = kavsak(b);
+      if (cepA && cepB && L < 2 * pay + 40) { if (onem(a) >= onem(b)) cepB = false; else cepA = false; }
+      if (cepA && L < pay + 40) cepA = false;
+      if (cepB && L < pay + 40) cepB = false;
+      if (!cepA && !cepB) { yollar.push(y); continue; }
+      let bas = a, son = b;
+      if (cepA) {
+        const n = `${id}~ca`; bas = n;
+        dugumler.push([n, Math.round((A[1] + ux * pay) * 10) / 10, Math.round((A[2] + uy * pay) * 10) / 10, 'oncelik', { cep: true, ana: [id, `${id}~ka`] }]);
+        yollar.push([`${id}~ka`, a, n, 1, 2, hiz, Object.assign({}, ek, { cep: 'BA' })]);
+        degis(a, id, `${id}~ka`);
+      }
+      if (cepB) {
+        const n = `${id}~cb`; son = n;
+        dugumler.push([n, Math.round((B[1] - ux * pay) * 10) / 10, Math.round((B[2] - uy * pay) * 10) / 10, 'oncelik', { cep: true, ana: [id, `${id}~kb`] }]);
+        yollar.push([`${id}~kb`, n, b, 2, 1, hiz, Object.assign({}, ek, { cep: 'AB' })]);
+        degis(b, id, `${id}~kb`);
+      }
+      yollar.push([id, bas, son, 1, 1, hiz, ek]);
+    }
+    // Kavşak düğümlerinde yol adına dayanan ayarlar (ana yol, ışık fazları) cep parçasına geçer
+    for (let i = 0; i < dugumler.length; i++) {
+      const d = dugumler[i], m = adDegis.get(d[0]);
+      if (!m || !d[4]) continue;
+      const ek = Object.assign({}, d[4]);
+      const cevir = (x) => m.get(x) || x;
+      if (Array.isArray(ek.ana)) ek.ana = ek.ana.map(cevir);
+      if (Array.isArray(ek.fazlar)) ek.fazlar = ek.fazlar.map(f => f.map(cevir));
+      dugumler[i] = [d[0], d[1], d[2], d[3], ek];
+    }
+    return Object.assign({}, h, { dugumler, yollar });
+  }
+  HS.cepleriAc = cepleriAc;
+
   // Göbeğin halkasına taşan binayı kırp (görüşü ve çizimi bozmasın); sığmayanı at
   function binalariKirp(binalar, gobekler) {
     if (!gobekler.length) return binalar;
@@ -101,7 +155,7 @@
 
   class YolAgi {
     constructor(harita0, isikAyar) {
-      const harita = gobekleriAc(harita0);
+      const harita = cepleriAc(gobekleriAc(harita0));
       this.harita = harita;
       this.gobekler = harita.gobekler || [];
       this.W = harita.seritGenisligi || 3.5;
@@ -135,8 +189,13 @@
 
     _yollariOku() {
       for (const y of this.harita.yollar) {
-        const [id, aId, bId, nAB, nBA, hiz, ek0] = y;
+        const [id, aId, bId, nAB0, nBA0, hiz, ek0] = y;
         const ek = ek0 || {};
+        // KURAL: çift yönlü yolda her yön tek şerittir (bir gidiş, bir geliş). Çok şerit yalnız
+        // tek yönlü yolda olur (otoyol kolu, rampa). Böylece şehirde iki şerit tek şeride sıkışmaz.
+        // (Tek istisna: kavşağa varmadan önceki sola dönüş cebi, o yönde 2 şerit.)
+        const ciftYonlu = nAB0 > 0 && nBA0 > 0;
+        const nAB = ciftYonlu ? (ek.cep === 'AB' ? 2 : 1) : nAB0, nBA = ciftYonlu ? (ek.cep === 'BA' ? 2 : 1) : nBA0;
         const a = this.dugumler.get(aId), b = this.dugumler.get(bId);
         if (!a || !b) this._hata(`'${id}' yolunun düğümü bulunamadı (${aId} → ${bId})`);
         if (this.yollar.has(id)) this._hata(`'${id}' yolu iki kez tanımlanmış`);
@@ -203,7 +262,10 @@
         if (d.tip === 'giris') { d.r = 0; continue; }
         let gen = 0;
         for (const y of d.yollar) gen = Math.max(gen, (y.nAB + y.nBA) * this.W / 2);
-        d.r = Math.max(6, gen + 2.5);
+        // Şehir kavşağı (3+ yol, çift yönlü): kutu biraz geniş olsun ki karşılıklı sola dönenler
+        // birbirini beklemeden aynı anda dönebilsin (yollar arası ~3 m kalır)
+        const sehirKavsagi = d.yollar.length >= 3 && !d.ek.gobek && d.yollar.some(y => y.nAB > 0 && y.nBA > 0);
+        d.r = sehirKavsagi ? Math.max(8, gen + 4.5) : Math.max(6, gen + 2.5);
       }
       const p = {};
       const uzaklik = (serit, x, y, d) => {
@@ -295,9 +357,11 @@
         for (const pl of plan) {
           const n = pl.gk.seritler.length, m = pl.ck.seritler.length;
           const eslesme = [];
-          const halkayaGiris = pl.ck.yol.ek.halka && !pl.gk.yol.ek.halka, halkadanCikis = pl.gk.yol.ek.halka && !pl.ck.yol.ek.halka;
-          if (halkayaGiris) for (let i = 0; i < n; i++) eslesme.push([i, Math.min(i, m - 1)]);        // göbeğe her şeritten girilir (fermuar)
-          else if (halkadanCikis) for (let j = 0; j < m; j++) eslesme.push([0, j]);                   // göbekten çıkışta istediği şeride
+          const halkadanCikis = pl.gk.yol.ek.halka && !pl.ck.yol.ek.halka;
+          const cepten = !!pl.gk.yol.ek.cep && n === 2 && !d.ek.cep;     // cepli yaklaşım: sağ şerit düz/sağ, sol şerit (cep) sola
+          if (halkadanCikis) for (let j = 0; j < m; j++) eslesme.push([0, j]);                   // göbekten çıkışta istediği şeride
+          else if (d.ek.cep && pl.donus === 'duz' && m > n) for (let j = 0; j < m; j++) eslesme.push([0, j]);   // cebin başı: iki şeride ayrılır
+          else if (cepten && pl.donus === 'duz') eslesme.push([0, 0]);
           else if (pl.donus === 'sag') eslesme.push([0, 0]);
           else if (pl.donus === 'sol' || pl.donus === 'geri') eslesme.push([n - 1, m - 1]);
           else {
@@ -343,8 +407,6 @@
             const anaGiris = ana.includes(c.giris.yol.id);
             c.oncelik = anaGiris ? (c.donus === 'sol' ? 2 : 3) : 1;
           } else c.oncelik = 2;
-          // göbeğe iki şeritten giriş: soldaki şerit sağdakine yol verir (sağdan gelen önceliği)
-          if (d.ek.gobek && c.cikis.yol.ek.halka && !c.giris.yol.ek.halka) c.oncelik = 1 - 0.1 * c.giris.sira;
         }
         for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
           const c1 = B[i], c2 = B[j];
@@ -392,9 +454,9 @@
       for (const d of this.dugumler.values()) {
         if (d.tip !== 'isik') continue;
         const yaklasimlar = d.gelen.slice();
-        let fazlar = [];
+        let gruplar = [];
         if (d.ek.fazlar) {
-          fazlar = d.ek.fazlar.map(liste => yaklasimlar.filter(k => liste.includes(k.yol.id)));
+          gruplar = d.ek.fazlar.map(liste => yaklasimlar.filter(k => liste.includes(k.yol.id)));
         } else {
           const kalan = new Set(yaklasimlar);
           for (const k of yaklasimlar) {
@@ -407,15 +469,28 @@
               if (f < en && this._fazUyumlu(k, o)) { en = f; es = o; }
             }
             if (es) kalan.delete(es);
-            fazlar.push(es ? [k, es] : [k]);
+            gruplar.push(es ? [k, es] : [k]);
           }
         }
+        // Yeşilde kimse karşıdan geleni beklemesin: karşılıklı iki yaklaşımın ikisinde de sola dönüş cebi
+        // varsa önce düz/sağ, sonra sola dönüşler kendi (korumalı) fazında yanar. Cebi olmayan yaklaşım
+        // karşısıyla aynı anda yanmaz, tek başına yanar.
         const yesilVar = d.ek.yesil || this.isikAyar.yesil;
-        const yesil = fazlar.map(() => yesilVar);
+        const solSure = Math.max(8, Math.round(yesilVar * 0.35));
+        const cepli = (k) => k.seritler.length === 2 && !!k.yol.ek.cep;
+        const fazlar = [], yesil = [];
+        for (const g of gruplar) {
+          if (!g.length) continue;
+          if (g.length === 2 && g.every(cepli)) {
+            fazlar.push(g.map(k => k.seritler[0])); yesil.push(yesilVar);
+            fazlar.push(g.map(k => k.seritler[1])); yesil.push(solSure);
+          } else if (g.length === 2) for (const k of g) { fazlar.push(k.seritler.slice()); yesil.push(yesilVar); }
+          else { fazlar.push(g[0].seritler.slice()); yesil.push(yesilVar); }
+        }
         const sari = this.isikAyar.sari, tk = this.isikAyar.tumKirmizi;
         let dongu = 0; for (const y of yesil) dongu += y + sari + tk;
         d.isik = { fazlar, yesil, sari, tumKirmizi: tk, dongu, kayma: d.ek.faz || 0 };
-        fazlar.forEach((liste, fi) => { for (const k of liste) for (const s of k.seritler) s.isikFazi = fi; });
+        fazlar.forEach((liste, fi) => { for (const s of liste) s.isikFazi = fi; });
       }
     }
 

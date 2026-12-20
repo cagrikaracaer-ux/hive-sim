@@ -24,6 +24,12 @@
   // s metreyi, v0 hızla girip a ivmeyle vmax'a çıkarak kaç saniyede gider
   function sure(s, v0, vmax, a) {
     if (s <= 0) return 0;
+    if (v0 > vmax + 0.3) {
+      // dönüş hızına inmesi gerek: hızını korur, çizgiye yaklaşınca rahat frenle (2 m/s²) yavaşlar
+      const sb = (v0 * v0 - vmax * vmax) / 4;
+      if (sb >= s) { const vs = Math.sqrt(Math.max(0, v0 * v0 - 4 * s)); return 2 * s / (v0 + vs); }
+      return (s - sb) / v0 + (v0 - vmax) / 2;
+    }
     if (v0 >= vmax) return s / Math.max(v0, 0.3);
     const tH = (vmax - v0) / a, sH = (v0 + vmax) / 2 * tH;
     if (sH >= s) return (-v0 + Math.sqrt(v0 * v0 + 2 * a * s)) / a;
@@ -43,7 +49,9 @@
 
     _sinirlar(q) {
       const c = q.c;
-      const vH = Math.max(3, Math.min(c.hiz, q.vDonus, q.tir ? 9 : 30));       // planlanan kavşak içi hız
+      // planlanan kavşak içi hız: tır dönüşte en çok 9 m/s; düz giden (otoyol birleşmesi) yolun tır sınırıyla
+      const vSinir = q.tir && c.tirHiz ? Math.min(c.hiz, c.tirHiz) : c.hiz;
+      const vH = Math.max(3, Math.min(vSinir, q.vDonus, q.tir && c.donus !== 'duz' ? 9 : 40));
       const vMax = Math.max(vH, Math.min(c.hiz * 1.1, q.vDonus));              // araç bundan hızlı gidemez
       return {
         vH, vMax,

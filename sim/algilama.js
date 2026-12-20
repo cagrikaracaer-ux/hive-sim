@@ -46,11 +46,15 @@
     const iz = a._iz || (a._iz = new Map());
     gor.clear();
     aday.length = 0;
-    D.izgara.sorgu(a.x, a.y, menzil + 10, aday);
+    // kamera (ya da sürücünün gözü) aracın önündedir, gövde merkezinde değil: uzun tırda yan şeritteki
+    // araç, önündeki aracı merkezden bakınca "örter" gibi görünürdü
+    const onOfs = Math.max(0, a.uzunluk / 2 - 1.5);
+    const kx = a.x + Math.cos(a.aci) * onOfs, ky = a.y + Math.sin(a.aci) * onOfs;
+    D.izgara.sorgu(kx, ky, menzil + 10, aday);
     const liste = [];
     for (const n of aday) {
       if (n === a) continue;
-      const dx = n.x - a.x, dy = n.y - a.y, d = Math.hypot(dx, dy);
+      const dx = n.x - kx, dy = n.y - ky, d = Math.hypot(dx, dy);
       if (d > menzil + n.uzunluk / 2) continue;
       const yon = Math.atan2(dy, dx);
       const b = M.aciFark(a.aci, yon);
@@ -68,7 +72,7 @@
     let gizliSay = 0;
     for (const o of liste) {
       const n = o.n;
-      if (!ag.gorusVar(a.x, a.y, n.x, n.y)) { gizliSay++; continue; }
+      if (!ag.gorusVar(kx, ky, n.x, n.y)) { gizliSay++; continue; }
       const rel = n.aci - o.yon;
       const yarim = 0.5 * (Math.abs(n.uzunluk * Math.sin(rel)) + Math.abs(n.genislik * Math.cos(rel)));
       const dlt = Math.atan2(yarim, Math.max(o.d, 0.5));
@@ -95,7 +99,7 @@
       if (t - ts > P.izSuresi) { iz.delete(id); continue; }
       const n = D.nesneler.get(id);
       if (!n) { iz.delete(id); continue; }
-      const d = Math.hypot(n.x - a.x, n.y - a.y);
+      const d = Math.hypot(n.x - kx, n.y - ky);
       gor.set(id, { n, d, eD: r.normal(0, 3 * (P.konumHata + P.konumHataOran * d)), eV: r.normal(0, 3 * P.hizHata), tahmin: true });
     }
     const gorunur = (n) => gor.get(n.id);
@@ -111,7 +115,7 @@
       t, hiz: a.hiz, ivme: a.ivme, aci: a.aci,
       gnss: { x: a.x + r.normal(0, D.ayar.gnssSapma), y: a.y + r.normal(0, D.ayar.gnssSapma) },
       serit: {
-        baglantida: L.tip === 'baglanti', sira: L.tip === 'yol' ? L.sira : 0, adet: L.tip === 'yol' ? L.adet : 1,
+        baglantida: L.tip === 'baglanti', cepBaglantisi: L.tip === 'baglanti' && !!L.dugum.ek.cep, sira: L.tip === 'yol' ? L.sira : 0, adet: L.tip === 'yol' ? L.adet : 1,
         solVar: !!L.sol, sagVar: !!L.sag, bitis: kalan <= menzil ? kalan : null, degisimde: !!a.degisim,
         yolBasi: L.tip === 'yol' ? a.s : 0,   // şeridin başından beri gidilen (kavşaktan çıkış)
         bitiyor: L.tip === 'yol' && kalan <= menzil && bitiyorMu(L),
@@ -128,21 +132,45 @@
     }
 
     /* ---------- 3) Kavşak ---------- */
-    if (L.tip === 'yol' && kalan <= menzil) {
-      const d = L.son;
-      if (d.tip === 'giris') sahne.kavsak = { tip: 'giris', mesafe: kalan, cikislar: [] };
+    // Sola dönüş cebinin başı (cep düğümü) kavşak değildir, şerit eklenmesidir: araç cebin bitimindeki
+    // asıl kavşağı görür (çıkışları iki cep şeridinin çıkışları). Hangi cep şeridine gireceği, beynin
+    // asıl kavşakta seçtiği çıkıştan çıkar (dünya, cep ayrılmasında o şeride giden bağlantıyı kullanır).
+    let KL = L, Kkalan = kalan, cepSeritleri = null;
+    // cep ayrılmasının üstündeyken de (kısa bir bağlantı) asıl kavşak görünür: girilen cep şeridinin kavşağı
+    if (L.tip === 'baglanti' && L.dugum.ek.cep && !L.cikis.son.ek.cep) { cepSeritleri = [L.cikis]; KL = null; Kkalan = kalan + L.cikis.uzunluk; }
+    else if (L.tip === 'yol' && L.son.ek.cep && kalan <= menzil) {
+      let seritler = [L], m = kalan;
+      for (let i = 0; i < 4 && seritler.length && seritler[0].son.ek.cep && m <= menzil * 1.6; i++) {
+        const c0 = seritler[0].cikislar[0]; if (!c0) { seritler = []; break; }
+        m += c0.uzunluk + c0.cikis.uzunluk;
+        const yeni = [];
+        for (const l of seritler) for (const x of l.cikislar) if (!yeni.includes(x.cikis)) yeni.push(x.cikis);
+        seritler = yeni;
+      }
+      if (seritler.length && !seritler[0].son.ek.cep && m <= menzil * 1.6) { cepSeritleri = seritler; KL = null; Kkalan = m; }
+      else KL = null;   // asıl kavşak menzil dışında: henüz kavşak yok
+    }
+    if ((L.tip === 'yol' || cepSeritleri) && (KL || cepSeritleri) && Kkalan <= menzil * (cepSeritleri ? 1.6 : 1)) {
+      const d = cepSeritleri ? cepSeritleri[0].son : L.son;
+      if (d.tip === 'giris') sahne.kavsak = { tip: 'giris', mesafe: Kkalan, cikislar: [] };
       else {
         const ex = (c) => ({
           id: c.no, donus: c.donus, aci: c.cikis.cizgi.basAci(), hiz: c.cikis.hiz, tirHiz: c.cikis.tirHiz, cikisSira: c.cikis.sira,
           tirYasak: c.cikis.tirYasak, kapali: !!c.cikis.yol.kapali, R: c.R, uzunluk: c.uzunluk, oncelik: c.oncelik,
           ...cikisBoslugu(D, c, gorunur),
         });
+        const cikisC = cepSeritleri ? cepSeritleri.flatMap(l => l.cikislar) : L.cikislar;
+        // ışık: cepteyken seçtiği çıkışın cep şeridininki (sola dönüşün kendi fazı olabilir)
+        // (seçim yoksa düz/sağ şeridininki: cep şeritlerinden sırası 0 olan)
+        const isikL = cepSeritleri ? ((a.secilenAsil && cepSeritleri.includes(a.secilenAsil.giris)) ? a.secilenAsil.giris : (cepSeritleri.find(l => l.sira === 0) || cepSeritleri[0])) : L;
+        const isikD = d.tip === 'isik' ? D.isikDurumu(isikL) : null;
         sahne.kavsak = {
-          tip: d.tip, mesafe: kalan, gobek: !!d.ek.gobek,   // göbekli kavşak levhası / halka görünüyor
-          isik: d.tip === 'isik' ? D.isikDurumu(L).durum : null,
-          cikislar: L.cikislar.map(ex),
-          // şerit okları: hangi şeritten hangi yöne gidilir
-          seritYonleri: L.kol.seritler.map(l => ({ sira: l.sira, yonler: l.cikislar.map(c => ({ donus: c.donus, aci: c.cikis.cizgi.basAci() })) })),
+          tip: d.tip, mesafe: Kkalan, gobek: !!d.ek.gobek, cepOtesi: !!cepSeritleri,   // göbekli kavşak levhası / halka görünüyor
+          isik: isikD ? isikD.durum : null, isikKalan: isikD ? isikD.kalan : null,
+          cikislar: cikisC.map(ex),
+          // şerit okları: hangi şeritten hangi yöne gidilir (cebe kadar tek şerit: her yön ondan)
+          seritYonleri: cepSeritleri ? (L.tip === 'yol' ? L.kol.seritler : [{ sira: 0 }]).map(l => ({ sira: l.sira, yonler: cikisC.map(c => ({ donus: c.donus, aci: c.cikis.cizgi.basAci() })) }))
+            : L.kol.seritler.map(l => ({ sira: l.sira, yonler: l.cikislar.map(c => ({ donus: c.donus, aci: c.cikis.cizgi.basAci() })) })),
         };
       }
     }
@@ -275,17 +303,19 @@
     }
 
     /* ---------- 7) Kavşakta çatışan trafik ---------- */
-    const c = L.tip === 'baglanti' ? L : (a.secilen && kalan < 150 ? a.secilen : null);
+    const asilC = a.secilenAsil && sahne.kavsak && sahne.kavsak.cepOtesi ? a.secilenAsil : null;
+    const c = asilC ? asilC : L.tip === 'baglanti' ? L : (a.secilen && kalan < 150 ? a.secilen : null);
     if (c) {
-      const benimKalan = L.tip === 'baglanti' ? -a.s : kalan;  // bağlantı başına mesafe (içerideysem negatif)
+      const benimKalan = asilC ? sahne.kavsak.mesafe : L.tip === 'baglanti' ? -a.s : kalan;  // bağlantı başına mesafe (içerideysem negatif)
       for (const k of c.catismalar) {
         const c2 = k.diger;
         const cl = D.listeler.get(c2);
         if (cl) for (const n of cl) {
           if (n.s - n.uzunluk > k.sDiger + 1 || !gorunur(n)) continue;
+          // varış: duran/yavaş araç her an hızlanabilir (en erken varışı); çıkış: şimdiki hızıyla (en geç)
           const v = Math.max(n.hiz, 0.5), dist = k.sDiger - n.s;
           sahne.catisanlar.push({
-            id: n.id, kutuda: true, varis: Math.max(0, dist / v), cikis: Math.max(0, (dist + n.uzunluk + 1) / v),
+            id: n.id, kutuda: true, varis: Math.max(0, Math.min(dist / v, varisTahmini(dist, n.hiz, n.tip, c2.hiz))), cikis: Math.max(0, (dist + n.uzunluk + 1) / v),
             oncelik: c2.oncelik, hiz: n.hiz, benimS: k.s, benimMesafe: benimKalan + k.s, tip: k.tip,
           });
         }
@@ -298,24 +328,31 @@
           if (arka > k.sDiger + 1) continue;
           sahne.catisanlar.push({ id: n.id, kutuda: true, varis: 0, cikis: (k.sDiger + 1 - arka) / Math.max(n.hiz, 0.5), oncelik: c2.oncelik, hiz: n.hiz, benimS: k.s, benimMesafe: benimKalan + k.s, tip: k.tip });
         }
-        const Lg = c2.giris, gl = D.listeler.get(Lg);
-        if (gl) {
+        // Yaklaşan araçlar: çatışan hareketin giriş şeridi; o şerit bir sola dönüş cebiyse (kısa) cebin
+        // gerisindeki yol parçası da (hızla gelen düz trafik cebe girmeden görünmezse kavşağa erken girilir)
+        const Lg = c2.giris;
+        const parcalar = [[Lg, 0]];
+        if (Lg.bas && Lg.bas.ek && Lg.bas.ek.cep) for (const cc of Lg.girisler) { parcalar.push([cc, Lg.uzunluk]); parcalar.push([cc.giris, Lg.uzunluk + cc.uzunluk]); }
+        const isik2 = Lg.son.tip === 'isik' ? D.isikDurumu(Lg).durum : null;
+        for (const [P, ofs] of parcalar) {
+          const gl = D.listeler.get(P); if (!gl) continue;
           let say = 0;
           for (let i = gl.length - 1; i >= 0 && say < 3; i--) {
             const n = gl[i];
-            if (n.s > Lg.uzunluk + 0.5) continue;
+            if (n.s > P.uzunluk + 0.5) continue;
+            if (P.tip === 'baglanti' && n.serit !== P) continue;
+            const dist = (P.uzunluk - n.s) + ofs + k.sDiger;
+            if (dist > menzil) break;
             const m = gorunur(n); if (!m) continue;
             say++;
             const niyet = n.sinyal === 'sol' ? 'sol' : n.sinyal === 'sag' ? 'sag' : 'duz';
             if (niyet !== c2.donus && !(c2.donus === 'geri' && niyet === 'sol')) continue;
-            const isik2 = Lg.son.tip === 'isik' ? D.isikDurumu(Lg).durum : null;
-            const dist = (Lg.uzunluk - n.s) + k.sDiger + m.eD;
             const v = Math.max(0, n.hiz + m.eV);
-            const durdu = v < 0.5 && (Lg.uzunluk - n.s) < 6;
+            const durdu = P === Lg && v < 0.5 && (Lg.uzunluk - n.s) < 6;
             sahne.catisanlar.push({
-              id: n.id, kutuda: false, varis: varisTahmini(dist, v, n.tip, c2.hiz), cikis: varisTahmini(dist + n.uzunluk + 1, v, n.tip, c2.hiz),
+              id: n.id, kutuda: false, varis: varisTahmini(dist + m.eD, v, n.tip, c2.hiz), cikis: varisTahmini(dist + m.eD + n.uzunluk + 1, v, n.tip, c2.hiz),
               oncelik: c2.oncelik, hiz: v, durdu, durmaZamani: n.durmaBaslangic, isik: isik2,
-              benimS: k.s, benimMesafe: benimKalan + k.s, tip: k.tip, mesafe: dist,
+              benimS: k.s, benimMesafe: benimKalan + k.s, tip: k.tip, mesafe: dist + m.eD, cizgiye: (P.uzunluk - n.s) + ofs,
             });
           }
         }
@@ -342,7 +379,7 @@
         const n = m.n;
         if (n.sabit || m.d > 110) continue;
         const k = m.d > 0 ? (m.d + m.eD) / m.d : 1;
-        sahne.nesneler.push({ id: n.id, x: a.x + (n.x - a.x) * k, y: a.y + (n.y - a.y) * k, hiz: Math.max(0, n.hiz + m.eV), aci: n.aci, tip: n.tip, kaza: !!n.kaza, uzunluk: n.uzunluk });
+        sahne.nesneler.push({ id: n.id, x: kx + (n.x - kx) * k, y: ky + (n.y - ky) * k, hiz: Math.max(0, n.hiz + m.eV), aci: n.aci, tip: n.tip, kaza: !!n.kaza, uzunluk: n.uzunluk });
       }
     }
     return sahne;

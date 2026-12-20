@@ -124,7 +124,7 @@
       if (!T || L.uzunluk - a.s < Math.max(6, a.hiz * 1.5) || a.s < a.uzunluk + 3) return;
       a.degisim = { eski: L, ilerleme: 0, sure: a.spec.seritDegistirmeSn, yon };
       a.s = a.s * T.uzunluk / L.uzunluk;
-      a.serit = T; a.secilen = null;
+      a.serit = T; a.secilen = null; a.secilenAsil = null;
     }
 
     /* ---------------- Konum ve gövde ---------------- */
@@ -196,8 +196,21 @@
         a.hedefIvme = k.ivme;
         a.sinyal = k.sinyal;
         if (a.serit.tip === 'yol') {
-          const c = k.cikis !== null ? a.serit.cikislar.find(x => x.no === k.cikis) : null;
-          a.secilen = c || null;
+          let c = k.cikis !== null ? a.serit.cikislar.find(x => x.no === k.cikis) : null, asil = null;
+          // Sola dönüş cebi: beyin cebin bitimindeki asıl kavşağın çıkışını seçer; cep ayrılmasında o çıkışa
+          // giden cep şeridine geçen bağlantı kullanılır
+          if (!c && k.cikis !== null && a.serit.son.ek.cep) {
+            const bul = (l, derin) => {
+              for (const x of l.cikislar) {
+                if (x.cikis.cikislar.some(y => y.no === k.cikis)) return [x, x.cikis.cikislar.find(y => y.no === k.cikis)];
+                if (derin > 0 && x.cikis.son.ek.cep) { const r = bul(x.cikis, derin - 1); if (r) return [x, r[1]]; }
+              }
+              return null;
+            };
+            const r = bul(a.serit, 2);
+            if (r) { c = r[0]; asil = r[1]; }
+          }
+          a.secilen = c || null; a.secilenAsil = asil;
         }
         if (k.serit) this._seritDegistir(a, k.serit);
         for (const m of a.beyin.mesajlar(t, S)) this.ag2.gonder(t, m.kime, m.mesaj, m.bayt);
@@ -234,7 +247,7 @@
             }
             a.s -= L.uzunluk; a.onceki = L; a.serit = c; a.degisim = null; a.durmaBaslangic = null;
           } else {
-            a.s -= L.uzunluk; a.onceki = L; a.serit = L.cikis; a.secilen = null;
+            a.s -= L.uzunluk; a.onceki = L; a.serit = L.cikis; a.secilen = null; a.secilenAsil = null;
           }
         }
       }
